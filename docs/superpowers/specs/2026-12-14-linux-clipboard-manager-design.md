@@ -27,7 +27,7 @@ Throwaway prototypes (all synthetic content, no real `CLIPBOARD` or keyring entr
 
 - XFixes server 5.0 sent an owner-change notification for a private synthetic selection. `x11rb` 0.14.0 requested/served a 128 KiB selection through `INCR`, with exact byte-for-byte result.
 - GTK `gtk4` 0.11.5 with `v4_8` built against GTK 4.8 and presented a registered, undecorated `ApplicationWindow`; it became visible and the focused descendant was `GtkText` in `SearchEntry`. Window-manager `is_active` varied between runs, so reliable activation from a GNOME custom shortcut is not yet demonstrated.
-- System SQLite 3.40.1 had FTS5 trigram enabled. `rusqlite` 0.44.0 executed an FTS5 query, online-backed up to an in-memory connection, and serialized the snapshot (24,576 bytes in the probe).
+- System SQLite 3.40.1 had FTS5 trigram enabled. `rusqlite` 0.39.0 executed an FTS5 query, online-backed up to an in-memory connection, and serialized the snapshot. `rusqlite` 0.40.x fails on unstable `cfg_select` with stable Rust 1.94.1; 0.44.0 requires SQLite 3.45.3+.
 - `age` 0.12.1 encrypted/decrypted synthetic bytes and rejected a wrong identity. `zstd` 0.14.5 using system `libzstd` 1.5.4 compressed/decompressed the same synthetic payload.
 - These are library/protocol proofs, not app-level interoperability tests. No real clipboard source, shortcut binding, keyring item, daemon service, external-app `INCR` sender, reliable window activation/placement, prior-application focus restoration, GTK theme, or resource target has been validated. Preserve the probe source, exact dependencies/lockfile, commands, results, and limitations in `prototypes/phase0/README.md` and its Cargo project.
 
@@ -47,7 +47,7 @@ The selected scope is GNOME/X11 only. This deliberately does not promise Wayland
 |---|---|---|
 | X11 | `x11rb` 0.14.0, XFixes extension, ICCCM selection requests and `INCR`; Rust prototype passed on XFixes 5.0. | Cross-client tests for UTF-8, unavailable targets, owner death, `SelectionClear`, and `INCR`; feature/dependency audit. |
 | GUI | GTK4/gtk4-rs 0.11.5 with GTK `v4_8`, matching installed GTK 4.8.3; registered app window and focused search passed. | Test keyboard navigation, modality/placement, prior-focus restoration and startup latency on GNOME. |
-| Database | System SQLite 3.40.1 + `rusqlite` 0.44.0; FTS5 trigram, `backup`, and in-memory `serialize` APIs passed in a synthetic probe. | Validate substring semantics for Unicode/punctuation/1–2 character queries; audit optional serialization API and system SQLite feature/version requirements. |
+| Database | System SQLite 3.40.1 + `rusqlite` 0.39.0; FTS5 trigram, `backup`, and in-memory `serialize` APIs passed in a synthetic probe. `0.40.x` uses unstable `cfg_select` on stable Rust 1.94.1; `0.44.0` requires newer SQLite. | Validate substring semantics for Unicode/punctuation/1–2 character queries; audit optional serialization API and system SQLite feature/version requirements. |
 | Backups | `age` 0.12.1 and `zstd` 0.14.5 with system `libzstd` 1.5.4; round trips and wrong-identity rejection passed. | Cargo security/dependency audit, streaming format design, interrupted-file verification and keyring onboarding. Prefer 0.12.1 over the newly released 0.13.0 until the latter has had independent review. |
 | Secret storage | GNOME Secret Service via user session; daemon/service observed, but no secret was read/written. `keyring` is a candidate, not yet integration-tested. | Test safe key setup, locked/unavailable service behavior, deletion, and unattended-backup gating in an isolated test keyring. |
 | CLI/config/IPC | `clap`, `serde`+TOML, standard-library `UnixListener`/channels, XDG paths. | Add only needed crates; bound/validate every request and test same-UID filesystem permissions. No async runtime proposed. |
@@ -132,7 +132,7 @@ Milestones and detailed acceptance are in `GOALS.md`: Phase 1 includes Cargo fou
 - GNOME shortcut help: https://help.gnome.org/users/gnome-help/stable/keyboard-shortcuts-set.html.en
 - GTK4 and gtk4-rs: https://docs.gtk.org/gtk4/ and https://docs.rs/gtk4/0.11.5/gtk4/
 - SQLite FTS5 and online backup: https://www.sqlite.org/fts5.html and https://www.sqlite.org/backup.html
-- `rusqlite`: https://docs.rs/rusqlite/0.44.0/rusqlite/
+- `rusqlite`: https://docs.rs/rusqlite/0.39.0/rusqlite/
 - age format: https://age-encryption.org/v1
 - Zstandard: https://github.com/facebook/zstd
 - XDG Base Directory Specification: https://specifications.freedesktop.org/basedir-spec/latest/

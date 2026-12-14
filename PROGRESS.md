@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1 and 2 are complete: the root Cargo library has a version-1 bounded IPC contract, `clipboardd` serves local Ping/Status/Shutdown requests, and `clipboard status`/`clipboard daemon stop` are available. History storage, X11 monitoring, and the GTK UI remain unimplemented.
+- Phase 1 Tasks 1–3 are complete: the project has a version-1 bounded IPC contract, headless daemon lifecycle/status/stop commands, and a private XDG SQLite history store with migrations, persistence, deduplication, and pin state. X11 monitoring, search/quotas, and the GTK UI remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -17,7 +17,8 @@
 
 - `Xvfb`, `xvfb-run`, and `cargo-audit` are unavailable; do not install without approval. Use synthetic non-`CLIPBOARD` X11 atoms, protocol unit tests, and documented manual integration tests.
 - `systemd-analyze verify` reports the package `ExecStart`/`ExecStop` binaries missing from `/usr/bin`, which is expected before installation; the user unit has not been installed/enabled. It also reports an unrelated legacy AnyDesk unit warning; do not modify that unit.
-- External-application `INCR`, rapid ownership changes/source death, clipboard-manager coexistence, reliable GTK activation/shortcut invocation, prior-window focus restoration, actual keyring setup/recovery, systemd lifecycle, and release resource usage remain unverified.
+- External-application `INCR`, rapid ownership changes/source death, clipboard-manager coexistence, reliable GTK activation/shortcut invocation, prior-window focus restoration, actual keyring setup/recovery, systemd-managed login/logout/restart, and release resource usage remain unverified.
+- One full test run exhausted the filesystem while debug/incremental artifacts accumulated. Only session-created `target/` directories were removed; the verified rerun used debug info/incremental compilation disabled and passed.
 - GTK prints a non-fatal warning about an existing unknown `gtk-modules` setting; it was not modified.
 
 ## Task status
@@ -28,11 +29,12 @@
 | Phase 0 requirements, architecture, plan, and evidence documentation | Complete |
 | Phase 1 Task 1: Cargo foundation and versioned IPC protocol | Complete; all quality gates pass |
 | Phase 1 Task 2: Headless daemon, secure local socket, and user service | Complete; all code quality gates pass |
+| Phase 1 Task 3: XDG SQLite history and exact deduplication | Complete; all tests and quality gates pass |
 
 ## Next actions
 
-1. Commit Phase 1 Task 1 protocol and Task 2 daemon/IPC separately.
-2. Begin Phase 1 Task 3 with test-first SQLite migrations and history persistence.
+1. Commit Phase 1 Task 3 with the SQLite/XDG implementation and tests.
+2. Begin Phase 1 Task 4 with substring search, paging, and quotas independent of scheduled cleaning.
 
 ## Phase 1 Task 1 verification
 
@@ -45,3 +47,9 @@
 - Nine isolated socket tests and one subprocess lifecycle test pass: restrictive permissions, status IPC, active-instance protection, stale restart, symlink/insecure/non-socket path rejection, graceful shutdown, and socket cleanup.
 - Full quality gates pass: formatting check, Clippy with `-D warnings`, all 18 tests, locked release build, and `git diff --check`.
 - `systemd-analyze verify` cannot pass before package installation because `/usr/bin/clipboardd` and `/usr/bin/clipboard` do not yet exist; no service was installed or enabled.
+
+## Phase 1 Task 3 verification
+
+- 18 history/XDG integration tests and the digest-collision unit test pass, covering SQLite 3.40.1 WAL, schema version, exact Unicode/multiline persistence, stable IDs, pin/dedup/delete behavior, symlink/mode checks, and 256 KiB boundaries.
+- Full suite: 37 tests pass. `cargo fmt --all -- --check`, Clippy with `-D warnings`, and locked release build pass with debug/incremental output reduced after the disk-capacity failure.
+- Test-first deviation: no pre-implementation red run was performed for Task 3; its focused tests were first executed after the implementation. This is recorded rather than claimed as red/green. Run focused tests red before implementation for every remaining behavior task.

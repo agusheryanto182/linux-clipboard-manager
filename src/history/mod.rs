@@ -1,0 +1,78 @@
+pub mod migrations;
+pub mod model;
+pub mod store;
+
+use std::io;
+use std::path::PathBuf;
+
+pub use model::{Entry, MAX_ENTRY_BYTES, SaveOutcome};
+pub use store::HistoryStore;
+
+#[derive(Debug)]
+pub enum HistoryError {
+    Sqlite(rusqlite::Error),
+    Io(io::Error),
+    UnsafePath(PathBuf),
+    JournalModeUnavailable,
+    EmptyText,
+    EntryTooLarge { bytes: usize, max: usize },
+    UnsupportedSchema(i64),
+    ResultLimitExceeded { limit: u16, max: u16 },
+}
+
+impl std::fmt::Display for HistoryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite(_) => formatter.write_str("clipboard history database operation failed"),
+            Self::Io(_) => formatter.write_str("clipboard history file operation failed"),
+            Self::UnsafePath(path) => {
+                write!(
+                    formatter,
+                    "refusing unsafe clipboard history path: {}",
+                    path.display()
+                )
+            }
+            Self::JournalModeUnavailable => {
+                formatter.write_str("SQLite could not enable the required WAL journal mode")
+            }
+            Self::EmptyText => formatter.write_str("empty clipboard text is not stored"),
+            Self::EntryTooLarge { bytes, max } => {
+                write!(
+                    formatter,
+                    "clipboard item size {bytes} exceeds maximum {max} bytes"
+                )
+            }
+            Self::UnsupportedSchema(version) => {
+                write!(
+                    formatter,
+                    "clipboard history schema version {version} is unsupported"
+                )
+            }
+            Self::ResultLimitExceeded { limit, max } => {
+                write!(formatter, "history page size {limit} exceeds maximum {max}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HistoryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite(error) => Some(error),
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for HistoryError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl From<io::Error> for HistoryError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}

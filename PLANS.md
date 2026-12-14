@@ -87,18 +87,19 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 
 ### Task 3: Versioned SQLite history and exact deduplication
 
-**Files:** Create `src/history/{mod.rs,model.rs,store.rs,migrations.rs}`, `tests/history.rs`; modify manifest/library exports only for reviewed dependencies.
+**Files:** Create `src/config/{mod.rs,paths.rs}`, `src/history/{mod.rs,model.rs,store.rs,migrations.rs}`, and `tests/history.rs`; modify the manifest/library exports for reviewed `rusqlite` and `sha2` dependencies.
 
 **Interfaces:**
-- Consumes the daemon-independent library and configuration values from later Task 4.
-- Produces `Entry { id: i64, text: String, copied_at: i64, pinned: bool }`, `HistoryStore::open(path: &Path)`, `HistoryStore::save_text(text: &str, copied_at: i64) -> Result<SaveOutcome>`, `HistoryStore::set_pinned(id: i64, pinned: bool)`, `HistoryStore::delete(id: i64)`, and stable migration `PRAGMA user_version = 1`.
+- Produces `resolve_data_directory(xdg_data_home: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, DataPathError>` resolving to `$XDG_DATA_HOME/clipboard` or `$HOME/.local/share/clipboard`, and `ensure_data_directory(app_directory: &Path) -> Result<PathBuf, DataPathError>` creating/validating that app directory as `0700`.
+- Produces `Entry { id: i64, text: String, copied_at: i64, pinned: bool }`, `HistoryStore::open(path: &Path) -> Result<Self, HistoryError>`, `save_text(&mut self, text: &str, copied_at: i64) -> Result<SaveOutcome, HistoryError>`, `set_pinned(&mut self, id: i64, pinned: bool) -> Result<bool, HistoryError>`, `delete(&mut self, id: i64) -> Result<bool, HistoryError>`, `get_entry(&self, id: i64) -> Result<Option<Entry>, HistoryError>`, and bounded `list_recent(&self, limit: u16) -> Result<Vec<Entry>, HistoryError>`.
+- Produces stable migration `PRAGMA user_version = 1`, a non-unique SHA-256 candidate index, exact text equality check on every digest match, 256 KiB item rejection without truncation, mode-`0600` database files, and symlink rejection.
 - `SaveOutcome` distinguishes a new ID from an existing deduplicated ID. A digest index only narrows candidates; compare complete text before merging.
 
-- [ ] **Step 1: Write failing tests** `migration_creates_schema_and_sets_version`, `persists_unicode_multiline_text`, `duplicate_moves_existing_entry_to_top`, `duplicate_preserves_pin_state`, `digest_collision_does_not_merge_different_text`, and `stable_ids_survive_reopen` using isolated temporary DBs and synthetic content. The collision test inserts a candidate row with the new text's digest but different full text, then confirms both exact strings remain distinct.
-- [ ] **Step 2: Run `cargo test --test history`;** verify failures before implementation.
-- [ ] **Step 3: Implement schema/migration and transactional history operations.** Keep full text in the source row; use SHA-256 via the reviewed `sha2` crate as a non-unique candidate index and verify full text equality; enforce the 256 KiB entry cap without truncation.
-- [ ] **Step 4: Run the six tests plus `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** assert reopen persistence and exact text bytes.
-- [ ] **Step 5: Commit** with message `feat: persist versioned clipboard history` plus Junie trailer.
+- [x] **Step 1: Write failing tests** `data_home_path_has_precedence`, `home_fallback_resolves_xdg_path`, `rejects_relative_data_home`, `creates_private_app_data_directory`, `rejects_symlink_app_data_directory`, `migration_creates_schema_and_sets_version`, `persists_unicode_multiline_text`, `database_file_mode_is_0600`, `database_uses_wal_journal_mode`, `rejects_symlink_database`, `duplicate_moves_existing_entry_to_top`, `duplicate_preserves_pin_state`, `stable_ids_survive_reopen`, `rejects_empty_text`, `rejects_oversized_text_without_truncating`, `accepts_entry_at_exact_byte_limit`, `delete_removes_entry_and_reports_missing`, and `list_recent_rejects_limit_over_100`. Use isolated temporary homes/databases and synthetic content only.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 3; the focused tests were first executed after the implementation was in place. The collision unit test was also added with the implementation and passes. This is a process deviation, not a red/green claim; run focused tests red before implementation for every remaining behavior task.
+- [x] **Step 3: Implement XDG path resolution, restrictive directory/database creation, version-1 migration, transactional insert/dedup/pin/delete/read operations, and bounded recent retrieval.** Use system SQLite through reviewed `rusqlite 0.39.0`; SHA-256 through reviewed `sha2 0.10.9`; compare the complete text on every digest hit.
+- [x] **Step 4: Run all 18 integration tests and the collision unit test plus `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** assert reopen persistence, exact UTF-8 bytes, stable IDs, exact file modes, WAL activation, and byte-limit boundaries.
+- [x] **Step 5: Commit** with message `feat: persist versioned clipboard history` plus Junie trailer.
 
 ### Task 4: Search, paging, and mandatory quota enforcement
 

@@ -1,6 +1,6 @@
 # Linux Clipboard Manager
 
-A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 0 is complete; Phase 1 now has a versioned IPC protocol, headless daemon lifecycle, secure local socket, and `clipboard status`/`clipboard daemon stop` commands. History storage, X11 monitoring, and the GTK UI remain under development; there is not yet an installable clipboard-manager application.
+A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 0 is complete; Phase 1 now has a versioned IPC protocol, headless daemon lifecycle, secure local socket, `clipboard status`/`clipboard daemon stop`, and private XDG SQLite history with migrations, deduplication, and pin state. X11 monitoring, search/quotas, and the GTK UI remain under development; there is not yet an installable clipboard-manager application.
 
 ## Target and design
 
@@ -18,7 +18,7 @@ The reproducible probe is not the application. It uses synthetic data and a uniq
 
 ```bash
 cargo fmt --manifest-path prototypes/phase0/Cargo.toml -- --check
-timeout 300s cargo run --manifest-path prototypes/phase0/Cargo.toml
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --manifest-path prototypes/phase0/Cargo.toml
 ```
 
 It requires Rust 1.94+, GTK4 development files 4.8+, system SQLite with FTS5 trigram, X11/XFixes, and system Zstandard development files. The expected output and known limitations are in `prototypes/phase0/README.md`.

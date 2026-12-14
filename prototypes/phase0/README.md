@@ -4,13 +4,15 @@ This disposable-size Rust program preserves the evidence gathered on 2026-12-14.
 
 ## Environment and dependencies
 
-Validated on Debian 12, GNOME 43.9/X11, Rust/Cargo 1.94.1, GTK 4.8.3 (`libgtk-4-dev`), system SQLite 3.40.1 with FTS5 trigram, XFixes 5.0, and system `libzstd` 1.5.4. Direct dependencies are pinned in `Cargo.toml`; `Cargo.lock` records transitive versions.
+Validated on Debian 12, GNOME 43.9/X11, Rust/Cargo 1.94.1, GTK 4.8.3 (`libgtk-4-dev`), system SQLite 3.40.1 with FTS5 trigram, XFixes 5.0, and system `libzstd` 1.5.4. Direct dependencies are pinned in `Cargo.toml` (`age` 0.12.1, gtk4 0.11.5, rusqlite 0.39.0, x11rb 0.14.0, zstd 0.14.5); `Cargo.lock` records transitive versions.
+
+`rusqlite` 0.39.0 is selected because it builds on stable Rust 1.94.1 with system SQLite 3.40.1. The 0.40.x line pulls `libsqlite3-sys` using unstable `cfg_select`; 0.44.0 requires SQLite 3.45.3 or newer.
 
 Required commands:
 
 ```bash
 cargo fmt --manifest-path prototypes/phase0/Cargo.toml -- --check
-timeout 300s cargo run --manifest-path prototypes/phase0/Cargo.toml
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --manifest-path prototypes/phase0/Cargo.toml
 ```
 
 Cargo downloads Rust crates when not cached; the application itself makes no network requests. The GTK check presents an undecorated test window for about half a second and focuses its synthetic search field. GTK may print a non-fatal warning about the existing unrecognized `gtk-modules` key in the user's GTK settings; the probe does not modify that file.
