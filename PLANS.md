@@ -1,0 +1,157 @@
+# Phase 1 Core Foundation Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Deliver Phase 1’s independently testable foundation: a headless user daemon, versioned/bounded Unix IPC, persistent SQLite history, mandatory quotas, and the GNOME/X11 clipboard backend.
+
+**Architecture:** One Cargo package with a shared library, GTK-free `clipboardd`, and a `clipboard` CLI/UI binary. A bounded Unix socket establishes the daemon interface before GUI work; one X11 event owner handles clipboard operations and forwards completed synthetic-safe text events to the history worker.
+
+**Tech Stack:** Rust 1.94.1/edition 2024; `x11rb`+XFixes; system SQLite 3.40.1/`rusqlite`; `serde_json` length-framed IPC; standard-library Unix sockets/channels; systemd user unit. Add dependencies only after license/MSRV/maintenance review.
+
+**Spec:** `GOALS.md`; decisions/evidence in `ARCHITECTURE.md` and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
+
+## Global Constraints
+
+- First acceptance target is Debian 12, GNOME 43 on X11; do not implement Wayland in the initial release.
+- Monitor `CLIPBOARD` only; do not monitor `PRIMARY`; use XFixes events, not aggressive polling.
+- Text-only, preserve full Unicode/multiline text; reject empty, unsupported, or oversized entries; maximum item size is 256 KiB.
+- Defaults: 10,000 entries, 50 MiB history target, 30-day unpinned retention; mandatory per-capture count/storage enforcement stays active when optional periodic cleaning is disabled.
+- Pinned items survive ordinary expiration/eviction but must not silently exceed the budget; report and reject a new capture if pinned content blocks capacity.
+- X11 transfer limits: 256 KiB, 8 active transfers, 16 KiB chunks, 5-second inactivity timeout, 30-second hard deadline; reject stale, malformed, incomplete, or superseded data.
+- Default GNOME shortcut is `Super+Shift+V` on the inspected session; do not change desktop shortcuts/settings without explicit approval.
+- IPC uses version 1, 4-byte big-endian length prefix, 2 MiB maximum frame, and at most four concurrent clients; use `$XDG_RUNTIME_DIR`, socket `0600`, directory `0700`, no `/tmp` fallback.
+- Rootless and offline at runtime; no real clipboard data in tests/logs, no keyring secrets in tests/config/logs, no root service, no large async runtime, no custom crypto.
+- Do not install system packages, enable services, or change dconf without explicit approval. Current host lacks Xvfb and cargo-audit; do not install them.
+
+## Review Focus
+
+1. Malformed/truncated or oversized socket frames must be rejected before unbounded allocation (Task 1 protocol tests).
+2. Active, stale, symlink, or wrong-permission socket paths must never make the daemon unlink another live endpoint or expose the IPC socket (Task 2 lifecycle/permission tests).
+3. Unicode/multiline text, duplicate digest collisions, and re-copying pinned items must preserve exact text and pin state (Task 3 history tests).
+4. Pinned content at capacity and optional cleaning disabled must still enforce count/storage quotas without deleting pins or growing past the configured target (Task 4 quota tests).
+5. Rapid owner changes, owner termination, malformed `INCR`, and a missing final property must cancel safely without reordered/corrupt rows or a wedged event loop (Task 5 transfer-state tests).
+
+---
+
+## Phase 1 file structure
+
+```text
+Cargo.toml, Cargo.lock, .gitignore
+src/lib.rs
+src/ipc/{mod.rs,protocol.rs,client.rs,server.rs}
+src/bin/{clipboard.rs,clipboardd.rs}
+src/daemon.rs
+src/config/{mod.rs,paths.rs}
+src/history/{mod.rs,model.rs,store.rs,migrations.rs,search.rs}
+src/clipboard/{mod.rs,x11.rs,transfer.rs}
+src/maintenance/{mod.rs,limits.rs}
+packaging/systemd/clipboardd.service
+tests/{ipc_protocol.rs,ipc_server.rs,history.rs,clipboard_transfer.rs}
+```
+
+Only create a file when its task first needs it. Keep prototype files under `prototypes/phase0/`; do not include them in the product library or runtime package.
+
+## Phase 1 tasks
+
+### Task 1: Cargo foundation and IPC wire protocol
+
+**Files:** Create root `Cargo.toml`, `Cargo.lock`, `.gitignore`, `src/lib.rs`, `src/ipc/mod.rs`, `src/ipc/protocol.rs`, and `tests/ipc_protocol.rs`.
+
+**Interfaces:**
+- Produces `PROTOCOL_VERSION: u16 = 1`, `MAX_FRAME_SIZE: usize = 2 * 1024 * 1024`, `Request::{Ping, Status}`, `RequestEnvelope { protocol_version, request }`, `Response::{Pong, Status(DaemonStatus), Error(ErrorCode)}`, and matching `ResponseEnvelope`.
+- Produces `DaemonStatus { daemon_version: String, uptime_seconds: u64, capture: CaptureState }`; `CaptureState::{Unavailable, Paused, Recording}` avoids claiming capture before the X11 backend exists.
+- Produces `read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<T, FrameError>`, `write_frame<W: Write, T: Serialize>(writer: &mut W, message: &T) -> Result<(), FrameError>`, and `validate_protocol_version(version: u16) -> Result<(), ProtocolError>` using a 4-byte big-endian length and JSON body. `FrameError` distinguishes `Io`, `Empty`, `TooLarge`, `Truncated`, and `MalformedJson`; `ProtocolError` carries received/supported versions without echoing frame contents.
+- Consumes no later task APIs.
+
+- [ ] **Step 1: Write protocol tests** named `frame_round_trips_ping`, `rejects_zero_length_frame`, `rejects_frame_over_2_mib_before_reading_body`, `rejects_truncated_frame`, `rejects_malformed_json`, and `rejects_unknown_protocol_version`. Assert exact envelope values and error variants.
+- [ ] **Step 2: Run `cargo test --test ipc_protocol`;** confirm the new crate/tests fail to compile or fail on missing protocol behavior.
+- [ ] **Step 3: Implement only the typed V1 envelopes, frame reader/writer, length checks before allocation, and version validator in the listed files.** Use `serde`/`serde_json`; do not add GTK or daemon behavior in this task.
+- [ ] **Step 4: Run `cargo fmt --all -- --check`, `cargo test --test ipc_protocol`, and `cargo clippy --all-targets -- -D warnings`;** all protocol tests pass and malformed lengths never allocate/read a body.
+- [ ] **Step 5: Commit the Cargo foundation and protocol tests** with message `feat: add versioned IPC protocol` and the required Junie co-author trailer.
+
+### Task 2: Headless daemon, secure local socket, and user service
+
+**Files:** Create `src/ipc/client.rs`, `src/ipc/server.rs`, `src/daemon.rs`, `src/bin/clipboard.rs`, `src/bin/clipboardd.rs`, `packaging/systemd/clipboardd.service`, and `tests/ipc_server.rs`; modify root manifest and `src/lib.rs`.
+
+**Interfaces:**
+- Consumes Task 1 envelopes and framing.
+- Produces `pub fn runtime_socket_path() -> Result<PathBuf, RuntimePathError>`, `pub fn bind_daemon_socket(path: &Path) -> Result<UnixListener, SocketError>`, `pub fn request(path: &Path, request: RequestEnvelope) -> Result<ResponseEnvelope, ClientError>`, and a one-request/one-response server handler.
+- V1 daemon responds to `Ping` and `Status`; capture state is `Unavailable` until Task 5 initializes capture.
+
+- [ ] **Step 1: Write failing tests** `status_client_round_trips_with_daemon`, `socket_mode_is_0600`, `runtime_directory_mode_is_0700`, `active_socket_is_never_unlinked`, `stale_owned_socket_can_be_recovered`, and `missing_xdg_runtime_dir_returns_error`. Use a unique `tempfile` runtime directory and never the user’s real runtime socket.
+- [ ] **Step 2: Run `cargo test --test ipc_server`;** record the expected missing-interface failures.
+- [ ] **Step 3: Implement the synchronous bounded server/client and `clipboardd`/`clipboard status` commands.** Handle one connection at a time with a 2-second read/write timeout (the X11 and storage workers remain independent); reject symlink/non-socket paths; probe an existing socket before stale cleanup; remove only an owned stale socket; set restrictive permissions; do not log frame contents. Do not start/enable the service.
+- [ ] **Step 4: Add the user unit** ordered after `graphical-session.target`, running as the current user, using the system journal, and without enabling it. Keep GTK absent from the daemon target.
+- [ ] **Step 5: Run the six tests, then `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** verify mode bits and active-socket preservation.
+- [ ] **Step 6: Commit** with message `feat: add headless daemon and local IPC` plus Junie trailer.
+
+### Task 3: Versioned SQLite history and exact deduplication
+
+**Files:** Create `src/history/{mod.rs,model.rs,store.rs,migrations.rs}`, `tests/history.rs`; modify manifest/library exports only for reviewed dependencies.
+
+**Interfaces:**
+- Consumes the daemon-independent library and configuration values from later Task 4.
+- Produces `Entry { id: i64, text: String, copied_at: i64, pinned: bool }`, `HistoryStore::open(path: &Path)`, `HistoryStore::save_text(text: &str, copied_at: i64) -> Result<SaveOutcome>`, `HistoryStore::set_pinned(id: i64, pinned: bool)`, `HistoryStore::delete(id: i64)`, and stable migration `PRAGMA user_version = 1`.
+- `SaveOutcome` distinguishes a new ID from an existing deduplicated ID. A digest index only narrows candidates; compare complete text before merging.
+
+- [ ] **Step 1: Write failing tests** `migration_creates_schema_and_sets_version`, `persists_unicode_multiline_text`, `duplicate_moves_existing_entry_to_top`, `duplicate_preserves_pin_state`, `digest_collision_does_not_merge_different_text`, and `stable_ids_survive_reopen` using isolated temporary DBs and synthetic content. The collision test inserts a candidate row with the new text's digest but different full text, then confirms both exact strings remain distinct.
+- [ ] **Step 2: Run `cargo test --test history`;** verify failures before implementation.
+- [ ] **Step 3: Implement schema/migration and transactional history operations.** Keep full text in the source row; use SHA-256 via the reviewed `sha2` crate as a non-unique candidate index and verify full text equality; enforce the 256 KiB entry cap without truncation.
+- [ ] **Step 4: Run the six tests plus `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** assert reopen persistence and exact text bytes.
+- [ ] **Step 5: Commit** with message `feat: persist versioned clipboard history` plus Junie trailer.
+
+### Task 4: Search, paging, and mandatory quota enforcement
+
+**Files:** Create `src/history/search.rs`, `src/maintenance/{mod.rs,limits.rs}`, add history/search tests, and modify history store/config.
+
+**Interfaces:**
+- Consumes Task 3 `HistoryStore`/`Entry`.
+- Produces `HistoryStore::search(query: &str, offset: u32, limit: u16) -> Result<Vec<EntrySummary>>`, `HistoryStore::page(offset: u32, limit: u16) -> Result<Vec<EntrySummary>>`, and `HistoryStore::get_text(id: i64) -> Result<Option<String>>`.
+- `EntrySummary` carries ID, bounded preview, copied time, and pin state; it never replaces stored text.
+- Produces `Limits { max_entries: u32, max_entry_bytes: usize, max_history_bytes: u64, retention_days: u16, periodic_cleaning: bool }`; hard count/size checks run on every write independently of `periodic_cleaning`.
+
+- [ ] **Step 1: Write failing tests** `search_finds_substring_inside_word`, `search_handles_unicode`, `short_query_fallback_finds_substring`, `query_is_parameterized`, `page_is_bounded`, `count_limit_applies_with_periodic_cleaning_off`, `byte_limit_applies_with_periodic_cleaning_off`, `pinned_rows_are_not_evicted`, and `pinned_over_budget_rejects_new_capture`.
+- [ ] **Step 2: Run the focused history/search tests** and verify expected failures.
+- [ ] **Step 3: Implement indexed FTS5 trigram search for supported query lengths, a bounded short-query fallback, page limits, and transactional count/physical-budget enforcement.** Keep scheduled retention/checkpoint work separate; periodic cleaning off must not disable hard quotas.
+- [ ] **Step 4: Run the focused tests and all Rust quality gates;** verify exact source text survives preview generation and pinned-over-budget state is explicit.
+- [ ] **Step 5: Commit** with message `feat: add bounded search and history quotas` plus Junie trailer.
+
+### Task 5: X11 ownership and bounded transfer state machine
+
+**Files:** Create `src/clipboard/{mod.rs,x11.rs,transfer.rs}`, `tests/clipboard_transfer.rs`; modify manifest/library exports.
+
+**Interfaces:**
+- Consumes Task 3 `Entry` and Task 4 item-size limit; emits only complete bounded `CaptureEvent { owner, observed_at, generation, text }` to the history worker.
+- Produces `ClipboardBackend::connect(display: Option<&str>) -> Result<Self, BackendError>` and `ClipboardBackend::run(self, commands: Receiver<ClipboardCommand>, captures: SyncSender<CaptureEvent>) -> Result<(), BackendError>`; `ClipboardCommand::{SetClipboardText(String), Pause, Resume, Shutdown}`; and pure transfer-state types for inbound/outbound ICCCM direct/`INCR` data. No GTK imports.
+- Constants are maximum 256 KiB payload, eight active transfers, 16 KiB chunk, 5-second inactivity timeout, 30-second total timeout.
+
+- [ ] **Step 1: Write pure state-machine tests** `accepts_exact_limit_and_rejects_limit_plus_one`, `times_out_on_idle`, `aborts_after_hard_deadline`, `cancels_source_owner_death`, `rejects_wrong_property_or_format`, `rejects_missing_final_chunk`, `ignores_superseded_generation`, `completed_generations_keep_observed_order`, `rapid_owner_changes_do_not_wedge_loop`, `caps_concurrent_transfers_at_eight`, and `malformed_transfer_does_not_block_next_transfer`.
+- [ ] **Step 2: Run `cargo test --test clipboard_transfer`;** verify the missing state machine fails as expected.
+- [ ] **Step 3: Implement XFixes `CLIPBOARD` owner notifications and ICCCM text conversion/ownership.** Track owner generation/timestamp, cap bytes/chunks/active transfers, cancel timeouts/malformed/source-dead transfers, never claim `CLIPBOARD_MANAGER`, and ignore self-owned changes. Wake the blocking X11 loop with the private client-message mechanism; do not busy-poll.
+- [ ] **Step 4: Run pure state tests and a manual `timeout 30s` custom-selection probe on the target display;** do not target the real `CLIPBOARD`. Xvfb is unavailable and must not be installed without approval. Document external-client `INCR` and clipboard-manager tests still needed.
+- [ ] **Step 5: Run all Rust quality gates and commit** with message `feat: add bounded X11 clipboard backend` plus Junie trailer.
+
+### Task 6: Connect daemon IPC, history worker, and clipboard backend
+
+**Files:** Modify `src/daemon.rs`, `src/ipc/{protocol.rs,server.rs}`, `src/bin/clipboardd.rs`; add `tests/daemon_integration.rs`.
+
+**Interfaces:**
+- Consumes Tasks 1–5. Extend the versioned IPC request set with bounded history page/search, get-text, pause/resume, and status; keep V1 request framing and backward-compatible `Ping`/`Status`.
+- Produces one bounded X11-to-history command channel and the daemon lifecycle that starts storage, IPC, and X11 workers without blocking X11 event handling on SQLite.
+
+- [ ] **Step 1: Write failing integration tests** `daemon_status_reports_capture_state`, `capture_persists_and_searches_through_ipc`, `restore_command_does_not_create_capture_loop`, `daemon_restarts_with_history_persisted`, and `bounded_queue_reports_overload` using synthetic messages/custom atoms and isolated XDG dirs.
+- [ ] **Step 2: Run the integration tests** and verify they fail before wiring the components.
+- [ ] **Step 3: Connect workers with bounded channels and explicit shutdown/error propagation;** expose only IDs/previews unless `get-text` is explicitly requested. Do not include clipboard data in tracing.
+- [ ] **Step 4: Run all Rust gates and target manual checks** for daemon start/status/restart; do not enable the user service or register the GNOME shortcut.
+- [ ] **Step 5: Commit** with message `feat: connect daemon clipboard and history services` plus Junie trailer.
+
+## Later milestones (task-level plans are added when entering each phase)
+
+- **Phase 2:** GTK4 search popup, pinned/recent list, selection, full preview, keyboard navigation, pin/delete/restore, Catppuccin Mocha, responsive 10,000-entry behavior, prior-focus manual check.
+- **Phase 3:** GNOME manual custom shortcut `Super+Shift+V`, collision recheck, user service login/logout/restart, settings/pause/exclusions, explicit no-desktop-write UX.
+- **Phase 4:** optional scheduled cleaning (mandatory quotas remain), WAL/page maintenance, age/Zstandard streaming backup, Secret Service setup, passphrase-protected recovery export/import, missed-schedule catch-up, verified rotation/restore, JSON import/export, confirmed data+backup deletion.
+- **Phase 5:** dependency/security/license review, `cargo-audit` when available/approved, release benchmarks (daemon and GUI RSS/PSS, startup/search/backup/cleaning), manual GNOME compatibility, Debian packaging/upgrade/uninstall/purge.
+
+## Phase 1 completion gate
+
+Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned/bounded local IPC is tested before GUI integration; X11 capture/restore/INCR/race/timeout behavior is covered with safe synthetic tests; history/search/pin/migration/persistence pass; count/storage enforcement remains active with optional cleaning disabled; and all applicable formatting, clippy, tests, and release build pass. No shortcut or persistent service is enabled by development tests.

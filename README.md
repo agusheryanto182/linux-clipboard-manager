@@ -1,0 +1,28 @@
+# Linux Clipboard Manager
+
+A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 0 technical validation and documentation are complete; Phase 1 foundation work is next. There is not yet an installable clipboard-manager application.
+
+## Target and design
+
+- X11 `CLIPBOARD` monitoring via XFixes; no `PRIMARY` by default.
+- GTK4/gtk4-rs search-first popup and Rust user daemon.
+- SQLite history, bounded Unix-socket IPC, local age-encrypted/Zstandard backups.
+- GNOME default shortcut proposal: `Super+Shift+V`; no desktop shortcut is changed automatically.
+- Runtime is offline and rootless. Wayland support is deferred.
+
+Read `GOALS.md` for the complete specification, `ARCHITECTURE.md` for verified technical decisions, `PLANS.md` for the current tasks, and `PROGRESS.md` for status.
+
+## Phase 0 technology probe
+
+The reproducible probe is not the application. It uses synthetic data and a unique X11 selection atom; it does not read or set the user's real `CLIPBOARD` or access keyring entries. On the recorded target machine, run:
+
+```bash
+cargo fmt --manifest-path prototypes/phase0/Cargo.toml -- --check
+timeout 30s cargo run --manifest-path prototypes/phase0/Cargo.toml
+```
+
+It requires Rust 1.94+, GTK4 development files 4.8+, system SQLite with FTS5 trigram, X11/XFixes, and system Zstandard development files. The expected output and known limitations are in `prototypes/phase0/README.md`.
+
+## Installation and usage
+
+Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.

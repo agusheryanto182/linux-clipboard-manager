@@ -1,0 +1,84 @@
+# Architecture and Technical Assessment
+
+## Target and verified environment
+
+The first supported machine is Debian GNU/Linux 12 Bookworm, kernel `6.12.95+deb12-amd64`, GNOME Shell `43.9` on X11 (`DISPLAY=:1`), x86_64, Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, NVMe storage. Rust/Cargo are `1.94.1`. The systemd user manager and `graphical-session.target` are active with the X11 session environment exported. GNOME Secret Service is running. `$XDG_RUNTIME_DIR` is user-owned mode `0700` on `tmpfs`.
+
+GTK4 runtime/development packages `4.8.3+ds-2+deb12u1` are installed (`gtk4.pc` is available). This supersedes the earlier note that GTK development files were missing. SQLite is `3.40.1`, with FTS5 trigram support. The XFixes server reports `5.0`; system Zstandard is `1.5.4`. `clipboard`, `Xvfb`, `xvfb-run`, and `cargo-audit` are unavailable; `/usr/bin/clipboard` is absent. `xclip` is installed but was not used. No packages, desktop settings, user service, real clipboard selection, or keyring entries were modified/read.
+
+## Validated candidates
+
+| Component | Candidate | Evidence and remaining work |
+|---|---|---|
+| X11 clipboard | `x11rb` 0.14.0 + XFixes | Rust probe received owner change on a custom selection and transferred 128 KiB with `INCR`. This was a synthetic same-client transfer, not external-app interoperability. |
+| Native UI | GTK4 / gtk4-rs 0.11.5, feature `v4_8` | Registered native undecorated window became visible/active; `SearchEntry` focus reached its `GtkText` child. Placement, focus restoration, shortcut activation, and theme remain to test. |
+| Database | system SQLite 3.40.1 + `rusqlite` 0.44.0 | FTS5 trigram query, online backup to an in-memory connection, and snapshot serialization passed. Verify substring/Unicode semantics and audit the optional serialization feature before product use. |
+| Compression/encryption | `zstd` 0.14.5 (system libzstd 1.5.4) + `age` 0.12.1 | Synthetic round trips passed; an incorrect age identity was rejected. Verify streaming, recovery-key export/import, corruption, interruption, licenses, and advisories. |
+| Keyring | GNOME Secret Service; Rust `keyring` candidate | Service is active. No entry was accessed; implementation and isolated CRUD/locked-keyring tests remain. |
+| CLI/config/logging | `clap`, `serde`/TOML, `tracing` candidates | Add only where needed; dependency/feature/license audit precedes adoption. |
+| IPC | standard-library Unix domain sockets, bounded length-prefixed JSON | No async runtime. Phase 1 defines the stable contract before UI work. |
+| Service | systemd user service | The live graphical session exports X11 variables. Unit startup/restart is not yet tested and no unit has been enabled. |
+
+The reproducible source, exact direct dependency versions/lockfile, commands, observed output, and limitations for these probes live in `prototypes/phase0/`. A GTK warning reported an existing unknown `gtk-modules` key in the user's GTK settings; that file was not modified.
+
+## Process boundaries
+
+Use one Cargo package, a shared Rust library, and two binaries:
+
+- `clipboardd`: resident user daemon with no GTK linkage. It owns the X11 selection, history/database, maintenance, backup scheduling, config, and Unix socket.
+- `clipboard`: CLI and GTK UI; initialize GTK only for UI commands. GNOME custom shortcut `clipboard toggle` activates/toggles a registered GTK application. The GUI process exits with the popup; the daemon remains the clipboard owner. CLI and GUI operations use the same versioned IPC.
+
+The current GNOME binding for `<Super>v` and `<Super>m` is the notification tray. Read-only inspection found `<Super><Shift>v` unused by GNOME Shell and all 11 configured GNOME custom bindings, so it is the target default. This is not a guarantee for other users: recheck bindings and present a collision warning. Never write dconf or replace a desktop binding without explicit user approval; installation/setup instructions remain manual.
+
+## Phase 1 IPC contract and daemon lifecycle
+
+- Daemon runtime socket: `$XDG_RUNTIME_DIR/clipboard/daemon.sock`; do not fall back to a world-accessible `/tmp` location when `XDG_RUNTIME_DIR` is absent.
+- Create/validate a user-owned `0700` runtime subdirectory; set socket permissions to `0600`; use `umask 0077`. Reject symlink/non-socket/stale-path ambiguity rather than unlinking an active endpoint.
+- One request/response per connection; 4-byte big-endian frame length, JSON body, protocol version `1`, hard maximum frame `2 MiB` (a worst-case JSON-escaped 256 KiB text item plus metadata), and at most four concurrent clients. Bound query lengths, pages, and response counts separately. No clipboard text in logs.
+- Begin with `Ping` and `Status`; add typed commands compatibly. Reject zero/oversized frames, malformed JSON, unknown protocol versions, invalid enum values, and truncated reads with concise non-sensitive errors.
+- A live socket must not be unlinked on second-instance startup. Probe it and fail clearly; only remove a verified stale socket owned by this user. Graceful shutdown removes the owned endpoint; stale cleanup on next start is safe.
+- The systemd user unit is ordered after `graphical-session.target`, runs without root, uses the user journal, and is packaged but not enabled by development tasks without explicit user action.
+
+## X11 clipboard backend
+
+Watch XFixes owner changes for the X11 `CLIPBOARD` selection only. Do not claim `CLIPBOARD_MANAGER`; never monitor `PRIMARY` by default. Request `UTF8_STRING` and a documented text fallback; accept only format-8 text, reject empty/binary/unsupported/oversized results, and preserve complete UTF-8/multiline text.
+
+One X11 event-loop thread serializes XFixes, selection requests, property notifications, inbound conversion, restored clipboard ownership, and outbound `SelectionRequest`/`INCR`. A bounded command queue is woken through a private `ClientMessage` sent to the daemon's hidden owner window from a separate X11 connection; validate this mechanism with a synthetic integration test before relying on it. Keep SQLite and compression off the event path.
+
+Transfer limits: 256 KiB payload, eight active transfers, 16 KiB chunks, 5-second inactivity timeout, 30-second hard deadline. Associate each capture with owner/generation/timestamp; recheck ownership and prevent stale completed transfers from reordering newer entries. Cancel malformed, incomplete, timed-out, superseded, or source-terminated transfers and continue monitoring. Record/report overload or drops; do not hold unbounded payloads. Deduplicate after a complete transfer, verify actual text after a digest match, and ignore self-owned changes. Existing clipboard managers must not cause ownership fights or self-capture loops; manually test common managers.
+
+X11 provides no universal reliable sensitive-content hint or secure per-app exclusion identity. Treat app identity as best effort, and expose pause/status controls. Primary SQLite content is not encrypted at rest; use restrictive user-only permissions and say so explicitly.
+
+## History, quotas, maintenance
+
+SQLite tables use stable entry IDs, content text, timestamps, pin state, and a digest candidate; verify full text on digest match. Use transactions, `PRAGMA user_version` migrations, a recency/pin index and FTS5 trigram only after measuring. FTS5 search must preserve substring behavior; use a deliberate fallback for queries with fewer than three Unicode characters. Search and history reads are paged/bounded; full text is requested only for the selected item.
+
+Defaults: 10,000 rows, 256 KiB per item, 30 days of unpinned retention, 50 MiB physical-history target, automatic scheduled cleaning on. Mandatory per-capture entry-count and storage-budget enforcement remains active even when the optional periodic cleaning setting is off. Pinned items are protected from normal expiration/eviction but cannot silently exceed the budget; report and reject new capture if pins block capacity. Report logical text bytes separately from database/WAL/SHM bytes. Checkpoint/reclaim deliberately; never VACUUM on each copy.
+
+## Backup, restore, recovery
+
+Use SQLite's online backup API to a bounded in-memory snapshot, serialize under an audited `rusqlite` version/feature, compress with Zstandard, and stream authenticated age encryption to an app-owned partial output. Do not leave an unencrypted disk snapshot. Verify the encrypted artifact (decrypt/decompress/schema/integrity) before fsync/atomic rename or rotating; keep the last valid backup on every failure. Measure snapshot peak memory.
+
+Automatic backups remain off until a key is securely retrievable from Secret Service and the user has configured and verified a passphrase-protected recovery-identity export. Store no secrets in TOML/logs. Provide recovery-key import on a new install; a user retaining the recovery file and passphrase can decrypt after keyring loss or Debian reinstall. If keyring unavailable/locked, skip unattended backup and report; never silently store an unencrypted key. Daily schedule, one startup catch-up after missed power-off interval when data changed, three retained backups, 150 MiB budget. Restore requires confirmation and validation, pauses daemon writes, preserves a recovery snapshot where possible, and only atomically replaces after complete validation. JSON export is plaintext and requires warning/confirmation.
+
+## Repository layout
+
+```text
+Cargo.toml, Cargo.lock, GOALS.md, README.md, AGENTS.md
+ARCHITECTURE.md, PLANS.md, PROGRESS.md
+src/lib.rs, src/bin/clipboard.rs, src/bin/clipboardd.rs
+src/{clipboard,config,history,storage,maintenance,backup,privacy,ipc,gui,cli}/
+tests/ (unit/integration using synthetic data)
+prototypes/phase0/ (reproducible, non-product technology probes)
+packaging/ (systemd user unit, desktop metadata, Debian package)
+```
+
+## Acceptance and open tests
+
+- Phase 1: Cargo foundation, daemon lifecycle, versioned/bounded IPC, migrations/history, quotas, X11 event ownership/capture, INCR bounds/timeouts/races, safe tests, and CLI status operate on GNOME/X11.
+- Phase 2: search-first GTK popup, full preview, keyboard navigation, pin/delete/restore, focus behavior, and Catppuccin styling are manually verified.
+- Phase 3: manual GNOME custom binding, login lifecycle, settings and privacy controls work without changing existing shortcuts.
+- Phase 4: optional cleaning, mandatory quotas, key setup/recovery export/import, catch-up schedule, rotation, atomic restore, JSON import/export, and deletion pass failure tests.
+- Phase 5: required Rust quality gates, dependency audit, resources, Debian packaging, upgrade/uninstall/purge are verified.
+
+Xvfb/xvfb-run and `cargo-audit` are not installed; do not install without approval. Use the retained synthetic probe and pure state-machine tests; desktop-only interoperability is a documented manual test. Do not access or modify the real clipboard in automated tests.
