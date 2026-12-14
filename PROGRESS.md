@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–4 are complete: the project has a version-1 bounded IPC contract, headless daemon lifecycle/status/stop commands, and a private XDG SQLite history engine with FTS5 substring search, paging, deduplication, pins, and mandatory logical quotas. X11 monitoring, GTK UI, scheduled maintenance, backups, and packaging remain unimplemented.
+- Phase 1 Tasks 1–5 are complete: the project has a version-1 bounded IPC contract, headless daemon lifecycle/status/stop commands, a private XDG SQLite history engine with FTS5 substring search/paging/deduplication/pins/mandatory logical quotas, and a pure bounded transfer state machine. X11 integration, GTK UI, scheduled maintenance, backups, and packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -31,10 +31,11 @@
 | Phase 1 Task 2: Headless daemon, secure local socket, and user service | Complete; all code quality gates pass |
 | Phase 1 Task 3: XDG SQLite history and exact deduplication | Complete |
 | Phase 1 Task 4: Search, paging, and mandatory quota enforcement | Complete; all tests and quality gates pass |
+| Phase 1 Task 5: Bounded clipboard transfer state machine | Complete; all tests and quality gates pass |
 
 ## Next actions
 
-1. Begin Phase 1 Task 5 with the X11 ownership/transfer state machine.
+1. Begin Phase 1 Task 6 with the X11/Mio event integration.
 
 ## Phase 1 Task 1 verification
 
@@ -60,3 +61,9 @@
 - Full suite: 51 tests pass. Formatting, Clippy with `-D warnings`, and locked release build pass using the documented low-disk build settings.
 - Test-first deviation: no pre-implementation red run was performed for Task 4; focused tests first ran after implementation. This is recorded explicitly; Task 5 must run its state-machine tests red before implementation.
 - Task 3 has its own focused commit, `2ae3d89`; Task 4 is awaiting its separate focused commit.
+
+## Phase 1 Task 5 verification
+
+- All 13 transfer-state tests pass: size boundaries, exact-limit byte round trip, idle/hard timeouts, type/format and UTF-8 validation, source-owner cancellation, generation ordering, eight-generation cap, rapid changes, and recovery after malformed transfers.
+- The full 64-test suite, formatting, Clippy, release build, and diff checks pass.
+- Test-first deviation: no pre-implementation red run was performed for Task 5; tests were first executed after implementation. This is recorded rather than claimed as red/green; Task 6 backend tests must run red before implementation.

@@ -6,7 +6,7 @@
 
 **Architecture:** One Cargo package with a shared library, GTK-free `clipboardd`, and a `clipboard` CLI/UI binary. A bounded Unix socket establishes the daemon interface before GUI work; one X11 event owner handles clipboard operations and forwards completed synthetic-safe text events to the history worker.
 
-**Tech Stack:** Rust 1.94.1/edition 2024; `x11rb`+XFixes; system SQLite 3.40.1/`rusqlite`; `serde_json` length-framed IPC; standard-library Unix sockets/channels; systemd user unit. Add dependencies only after license/MSRV/maintenance review.
+**Tech Stack:** Rust 1.94.1/edition 2024; `x11rb`+XFixes; `mio` 1.2.6 poller; system SQLite 3.40.1/`rusqlite`; `serde_json` length-framed IPC; standard-library Unix sockets/channels; systemd user unit. Add dependencies only after license/MSRV/maintenance review.
 
 **Spec:** `GOALS.md`; decisions/evidence in `ARCHITECTURE.md` and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 
@@ -119,27 +119,43 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 - [x] **Step 4: Run the focused tests and all Rust quality gates;** verify exact source text survives preview generation and pinned-over-budget state is explicit.
 - [x] **Step 5: Commit** Task 4 separately with message `feat: add bounded history search and quotas` plus Junie trailer. Task 3 is already in focused commit `2ae3d89`.
 
-### Task 5: X11 ownership and bounded transfer state machine
+### Task 5: Bounded clipboard transfer state machine
 
-**Files:** Create `src/clipboard/{mod.rs,x11.rs,transfer.rs}`, `tests/clipboard_transfer.rs`; modify manifest/library exports.
+**Files:** Create `src/clipboard/{mod.rs,transfer.rs}` and `tests/clipboard_transfer.rs`.
 
 **Interfaces:**
-- Consumes Task 3 `Entry` and Task 4 item-size limit; emits only complete bounded `CaptureEvent { owner, observed_at, generation, text }` to the history worker.
-- Produces `ClipboardBackend::connect(display: Option<&str>) -> Result<Self, BackendError>` and `ClipboardBackend::run(self, commands: Receiver<ClipboardCommand>, captures: SyncSender<CaptureEvent>) -> Result<(), BackendError>`; `ClipboardCommand::{SetClipboardText(String), Pause, Resume, Shutdown}`; and pure transfer-state types for inbound/outbound ICCCM direct/`INCR` data. No GTK imports.
-- Constants are maximum 256 KiB payload, eight active transfers, 16 KiB chunk, 5-second inactivity timeout, 30-second total timeout.
+- Consumes no display connection; all transfer logic is deterministic and unit-testable without X11.
+- Produces `CaptureEvent { owner: u32, observed_at: i64, generation: u64, text: String }`, `IncrReceiver::new(owner: u32, generation: u64, observed_at: i64, expected_type: u32, expected_bytes: u32, started_at: Instant) -> Result<Self, TransferError>`, and `push_chunk(&mut self, actual_type: u32, format: u8, bytes: &[u8], now: Instant) -> Result<TransferProgress, TransferError>`.
+- Produces `CaptureOrderer::{begin(owner: u32, observed_at: i64) -> Result<u64, TransferError>, complete(generation: u64, text: String) -> Result<Vec<CaptureEvent>, TransferError>, cancel(generation: u64) -> Result<Vec<CaptureEvent>, TransferError>}`; emits only complete generations in observed order.
+- Limits: maximum 256 KiB payload, 8 active/uncommitted generations, 5-second inactivity timeout, 30-second hard deadline. Outgoing X11 chunks will be 16 KiB; incoming chunks may vary but aggregate bytes remain capped.
 
-- [ ] **Step 1: Write pure state-machine tests** `accepts_exact_limit_and_rejects_limit_plus_one`, `times_out_on_idle`, `aborts_after_hard_deadline`, `cancels_source_owner_death`, `rejects_wrong_property_or_format`, `rejects_missing_final_chunk`, `ignores_superseded_generation`, `completed_generations_keep_observed_order`, `rapid_owner_changes_do_not_wedge_loop`, `caps_concurrent_transfers_at_eight`, and `malformed_transfer_does_not_block_next_transfer`.
-- [ ] **Step 2: Run `cargo test --test clipboard_transfer`;** verify the missing state machine fails as expected.
-- [ ] **Step 3: Implement XFixes `CLIPBOARD` owner notifications and ICCCM text conversion/ownership.** Track owner generation/timestamp, cap bytes/chunks/active transfers, cancel timeouts/malformed/source-dead transfers, never claim `CLIPBOARD_MANAGER`, and ignore self-owned changes. Wake the blocking X11 loop with the private client-message mechanism; do not busy-poll.
-- [ ] **Step 4: Run pure state tests and a manual `timeout 30s` custom-selection probe on the target display;** do not target the real `CLIPBOARD`. Xvfb is unavailable and must not be installed without approval. Document external-client `INCR` and clipboard-manager tests still needed.
-- [ ] **Step 5: Run all Rust quality gates and commit** with message `feat: add bounded X11 clipboard backend` plus Junie trailer.
+- [x] **Step 1: Write pure state-machine tests** `accepts_exact_limit_and_rejects_limit_plus_one`, `times_out_on_idle`, `aborts_after_hard_deadline`, `cancels_source_owner_death`, `rejects_wrong_type_or_format`, `rejects_missing_or_short_final_chunk`, `rejects_invalid_utf8_complete_text`, `valid_utf8_chunks_round_trip`, `ignores_superseded_generation`, `completed_generations_keep_observed_order`, `rapid_owner_changes_do_not_wedge_loop`, `caps_active_generations_at_eight`, and `malformed_transfer_does_not_block_next_transfer`.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 5; the focused state-machine tests were first executed after implementation. This is a process deviation, not a red/green claim; run the X11 backend tests red before implementation.
+- [x] **Step 3: Implement bounded INCR receive state and generation ordering.** Reject type/format mismatch, announced lengths over 256 KiB, accumulated lengths beyond the announcement, invalid UTF-8, idle/hard deadline expiry, owner death, and missing terminators. A failed generation must unblock later completed generations without emitting partial text.
+- [x] **Step 4: Run the state-machine tests plus formatting, Clippy, and all tests;** verify chunk buffers remain bounded and capture order follows generation, not completion time.
+- [x] **Step 5: Commit** with message `feat: add bounded clipboard transfer state` plus Junie trailer.
 
-### Task 6: Connect daemon IPC, history worker, and clipboard backend
+### Task 6: X11 clipboard ownership and Mio event integration
+
+**Files:** Create `src/clipboard/x11.rs`, `examples/x11_custom_selection_probe.rs`, and a Mio wake unit test; modify the manifest, clipboard module, and architecture.
+
+**Interfaces:**
+- Consumes Task 5 `CaptureEvent`/transfer state; uses `x11rb` 0.14.0 with XFixes and `mio` 1.2.6 (`os-poll`, `os-ext`), no async runtime.
+- Produces `ClipboardBackend::connect(display: Option<&str>) -> Result<(ClipboardBackend, ClipboardControl), BackendError>`, `ClipboardBackend::connect_with_selection(display: Option<&str>, selection_name: &str) -> Result<(ClipboardBackend, ClipboardControl), BackendError>` for synthetic tests, `ClipboardBackend::run(self, captures: SyncSender<CaptureEvent>) -> Result<(), BackendError>`, and bounded `ClipboardControl::send(command: ClipboardCommand) -> Result<(), BackendError>` with `ClipboardCommand::{SetClipboardText(String), Pause, Resume, Shutdown}`.
+- The sole event-loop thread owns the `RustConnection`; register `RustConnection::stream().as_raw_fd()` with `mio::Poll`, wake it through `mio::Waker`, and use the poll timeout for the nearest transfer deadline. Drain `poll_for_event()` before sleeping and after readiness. This avoids busy polling, a second X11 wake connection, and a timer thread.
+
+- [ ] **Step 1: Write the headless unit test** `mio_waker_releases_waiting_event_loop` without an X server. Do not put an active-display test in the default `cargo test` suite.
+- [ ] **Step 2: Run the focused unit test** to confirm the poller wake contract is absent.
+- [ ] **Step 3: Implement CLIPBOARD-only XFixes owner notifications, TARGETS/text conversion, ICCCM selection replies, INCR send/receive, owner-generation cancellation, and pause/resume/restore commands.** Ignore PRIMARY and self-owned changes; never claim `CLIPBOARD_MANAGER`. Keep event-loop channel bounded and transfer/IPC processing separate from SQLite.
+- [ ] **Step 4: Run the Mio unit test and `timeout 30s cargo run --example x11_custom_selection_probe`** on the target display using `_JUNIE_TEST_CLIPBOARD`; never use real `CLIPBOARD`. Xvfb is unavailable and must not be installed without approval. Record external-owner/clipboard-manager interoperability as a manual follow-up.
+- [ ] **Step 5: Run Rust quality gates and commit** with message `feat: monitor X11 clipboard ownership` plus Junie trailer.
+
+### Task 7: Connect daemon IPC, history worker, and clipboard backend
 
 **Files:** Modify `src/daemon.rs`, `src/ipc/{protocol.rs,server.rs}`, `src/bin/clipboardd.rs`; add `tests/daemon_integration.rs`.
 
 **Interfaces:**
-- Consumes Tasks 1–5. Extend the versioned IPC request set with bounded history page/search, get-text, pause/resume, and status; keep V1 request framing and backward-compatible `Ping`/`Status`.
+- Consumes Tasks 1–6. Extend the versioned IPC request set with bounded history page/search, get-text, pause/resume, and status; keep V1 request framing and backward-compatible `Ping`/`Status`.
 - Produces one bounded X11-to-history command channel and the daemon lifecycle that starts storage, IPC, and X11 workers without blocking X11 event handling on SQLite.
 
 - [ ] **Step 1: Write failing integration tests** `daemon_status_reports_capture_state`, `capture_persists_and_searches_through_ipc`, `restore_command_does_not_create_capture_loop`, `daemon_restarts_with_history_persisted`, and `bounded_queue_reports_overload` using synthetic messages/custom atoms and isolated XDG dirs.
