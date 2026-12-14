@@ -1,6 +1,6 @@
 # Linux Clipboard Manager
 
-A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 0 technical validation and documentation are complete; Phase 1 foundation work is next. There is not yet an installable clipboard-manager application.
+A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 0 technical validation is complete; Phase 1 has begun with the bounded IPC protocol foundation. Daemon lifecycle, socket server, CLI, GUI, and history store are still under development; there is not yet an installable clipboard-manager application.
 
 ## Target and design
 
