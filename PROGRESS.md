@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–3 are complete: the project has a version-1 bounded IPC contract, headless daemon lifecycle/status/stop commands, and a private XDG SQLite history store with migrations, persistence, deduplication, and pin state. X11 monitoring, search/quotas, and the GTK UI remain unimplemented.
+- Phase 1 Tasks 1–4 are complete: the project has a version-1 bounded IPC contract, headless daemon lifecycle/status/stop commands, and a private XDG SQLite history engine with FTS5 substring search, paging, deduplication, pins, and mandatory logical quotas. X11 monitoring, GTK UI, scheduled maintenance, backups, and packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -29,12 +29,12 @@
 | Phase 0 requirements, architecture, plan, and evidence documentation | Complete |
 | Phase 1 Task 1: Cargo foundation and versioned IPC protocol | Complete; all quality gates pass |
 | Phase 1 Task 2: Headless daemon, secure local socket, and user service | Complete; all code quality gates pass |
-| Phase 1 Task 3: XDG SQLite history and exact deduplication | Complete; all tests and quality gates pass |
+| Phase 1 Task 3: XDG SQLite history and exact deduplication | Complete |
+| Phase 1 Task 4: Search, paging, and mandatory quota enforcement | Complete; all tests and quality gates pass |
 
 ## Next actions
 
-1. Commit Phase 1 Task 3 with the SQLite/XDG implementation and tests.
-2. Begin Phase 1 Task 4 with substring search, paging, and quotas independent of scheduled cleaning.
+1. Begin Phase 1 Task 5 with the X11 ownership/transfer state machine.
 
 ## Phase 1 Task 1 verification
 
@@ -53,3 +53,10 @@
 - 18 history/XDG integration tests and the digest-collision unit test pass, covering SQLite 3.40.1 WAL, schema version, exact Unicode/multiline persistence, stable IDs, pin/dedup/delete behavior, symlink/mode checks, and 256 KiB boundaries.
 - Full suite: 37 tests pass. `cargo fmt --all -- --check`, Clippy with `-D warnings`, and locked release build pass with debug/incremental output reduced after the disk-capacity failure.
 - Test-first deviation: no pre-implementation red run was performed for Task 3; its focused tests were first executed after the implementation. This is recorded rather than claimed as red/green. Run focused tests red before implementation for every remaining behavior task.
+
+## Phase 1 Task 4 verification
+
+- 14 isolated search/quota tests pass, covering the v1→v2 FTS migration, clock-rollback recency, substring/Unicode/short queries, literal-safe search, bounded pages/previews, cleaning-disabled count/byte enforcement, pin protection, and logical/physical usage reporting.
+- Full suite: 51 tests pass. Formatting, Clippy with `-D warnings`, and locked release build pass using the documented low-disk build settings.
+- Test-first deviation: no pre-implementation red run was performed for Task 4; focused tests first ran after implementation. This is recorded explicitly; Task 5 must run its state-machine tests red before implementation.
+- Task 3 has its own focused commit, `2ae3d89`; Task 4 is awaiting its separate focused commit.

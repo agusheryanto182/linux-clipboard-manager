@@ -10,6 +10,14 @@ pub struct Entry {
     pub pinned: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntrySummary {
+    pub id: i64,
+    pub preview: String,
+    pub copied_at: i64,
+    pub pinned: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveOutcome {
     Inserted(i64),

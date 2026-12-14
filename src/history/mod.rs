@@ -5,7 +5,8 @@ pub mod store;
 use std::io;
 use std::path::PathBuf;
 
-pub use model::{Entry, MAX_ENTRY_BYTES, SaveOutcome};
+pub use crate::maintenance::limits::StorageUsage;
+pub use model::{Entry, EntrySummary, MAX_ENTRY_BYTES, SaveOutcome};
 pub use store::HistoryStore;
 
 #[derive(Debug)]
@@ -16,6 +17,10 @@ pub enum HistoryError {
     JournalModeUnavailable,
     EmptyText,
     EntryTooLarge { bytes: usize, max: usize },
+    ItemExceedsHistoryBudget { bytes: usize, max: u64 },
+    InvalidLimits,
+    PinnedCapacityExceeded,
+    SearchQueryTooLarge { bytes: usize, max: usize },
     UnsupportedSchema(i64),
     ResultLimitExceeded { limit: u16, max: u16 },
 }
@@ -41,6 +46,17 @@ impl std::fmt::Display for HistoryError {
                     formatter,
                     "clipboard item size {bytes} exceeds maximum {max} bytes"
                 )
+            }
+            Self::ItemExceedsHistoryBudget { bytes, max } => write!(
+                formatter,
+                "clipboard item size {bytes} exceeds history byte budget {max}"
+            ),
+            Self::InvalidLimits => formatter.write_str("history limits are invalid"),
+            Self::PinnedCapacityExceeded => formatter.write_str(
+                "pinned history entries prevent meeting the configured limit; unpin or delete entries",
+            ),
+            Self::SearchQueryTooLarge { bytes, max } => {
+                write!(formatter, "search query size {bytes} exceeds maximum {max} bytes")
             }
             Self::UnsupportedSchema(version) => {
                 write!(

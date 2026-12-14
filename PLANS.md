@@ -15,8 +15,8 @@
 - First acceptance target is Debian 12, GNOME 43 on X11; do not implement Wayland in the initial release.
 - Monitor `CLIPBOARD` only; do not monitor `PRIMARY`; use XFixes events, not aggressive polling.
 - Text-only, preserve full Unicode/multiline text; reject empty, unsupported, or oversized entries; maximum item size is 256 KiB.
-- Defaults: 10,000 entries, 50 MiB history target, 30-day unpinned retention; mandatory per-capture count/storage enforcement stays active when optional periodic cleaning is disabled.
-- Pinned items survive ordinary expiration/eviction but must not silently exceed the budget; report and reject a new capture if pinned content blocks capacity.
+- Defaults: 10,000 entries, 50 MiB logical UTF-8 history-byte quota, 50 MiB measured physical target, 30-day unpinned retention; mandatory per-capture count/logical-byte enforcement stays active when optional periodic cleaning is disabled.
+- Pinned items survive ordinary expiration/eviction but must not silently exceed the logical quota; report and reject a new capture if pinned content blocks capacity. Report physical SQLite/WAL/SHM growth separately.
 - X11 transfer limits: 256 KiB, 8 active transfers, 16 KiB chunks, 5-second inactivity timeout, 30-second hard deadline; reject stale, malformed, incomplete, or superseded data.
 - Default GNOME shortcut is `Super+Shift+V` on the inspected session; do not change desktop shortcuts/settings without explicit approval.
 - IPC uses version 1, 4-byte big-endian length prefix, 2 MiB maximum frame, and at most four concurrent clients; use `$XDG_RUNTIME_DIR`, socket `0600`, directory `0700`, no `/tmp` fallback.
@@ -28,7 +28,7 @@
 1. Malformed/truncated or oversized socket frames must be rejected before unbounded allocation (Task 1 protocol tests).
 2. Active, stale, symlink, or wrong-permission socket paths must never make the daemon unlink another live endpoint or expose the IPC socket (Task 2 lifecycle/permission tests).
 3. Unicode/multiline text, duplicate digest collisions, and re-copying pinned items must preserve exact text and pin state (Task 3 history tests).
-4. Pinned content at capacity and optional cleaning disabled must still enforce count/storage quotas without deleting pins or growing past the configured target (Task 4 quota tests).
+4. Pinned content at capacity and optional cleaning disabled must still enforce count/logical-byte quotas without deleting pins; report physical database growth separately (Task 4 quota tests).
 5. Rapid owner changes, owner termination, malformed `INCR`, and a missing final property must cancel safely without reordered/corrupt rows or a wedged event loop (Task 5 transfer-state tests).
 
 ---
@@ -107,15 +107,17 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 
 **Interfaces:**
 - Consumes Task 3 `HistoryStore`/`Entry`.
+- Produces `HistoryStore::open_with_limits(path: &Path, limits: Limits) -> Result<Self, HistoryError>`; `Limits::default()` is 10,000 entries, 256 KiB/item, 50 MiB logical text bytes, 30-day retention, and periodic cleaning enabled.
 - Produces `HistoryStore::search(query: &str, offset: u32, limit: u16) -> Result<Vec<EntrySummary>>`, `HistoryStore::page(offset: u32, limit: u16) -> Result<Vec<EntrySummary>>`, and `HistoryStore::get_text(id: i64) -> Result<Option<String>>`.
-- `EntrySummary` carries ID, bounded preview, copied time, and pin state; it never replaces stored text.
-- Produces `Limits { max_entries: u32, max_entry_bytes: usize, max_history_bytes: u64, retention_days: u16, periodic_cleaning: bool }`; hard count/size checks run on every write independently of `periodic_cleaning`.
+- `EntrySummary` carries ID, preview at most 512 UTF-8 bytes, copied time, and pin state; it never replaces stored text. Search query length is at most 4 KiB; page size at most 100.
+- Produces `Limits { max_entries: u32, max_entry_bytes: usize, max_history_bytes: u64, retention_days: u16, periodic_cleaning: bool }`; `max_history_bytes` is a hard logical UTF-8 byte limit. Hard count/size checks run on every write independently of `periodic_cleaning`; actual SQLite/WAL/SHM sizes are reported separately.
+- Produces `StorageUsage { entry_count: u64, logical_text_bytes: u64, database_bytes: u64, wal_bytes: u64, shm_bytes: u64 }`.
 
-- [ ] **Step 1: Write failing tests** `search_finds_substring_inside_word`, `search_handles_unicode`, `short_query_fallback_finds_substring`, `query_is_parameterized`, `page_is_bounded`, `count_limit_applies_with_periodic_cleaning_off`, `byte_limit_applies_with_periodic_cleaning_off`, `pinned_rows_are_not_evicted`, and `pinned_over_budget_rejects_new_capture`.
-- [ ] **Step 2: Run the focused history/search tests** and verify expected failures.
-- [ ] **Step 3: Implement indexed FTS5 trigram search for supported query lengths, a bounded short-query fallback, page limits, and transactional count/physical-budget enforcement.** Keep scheduled retention/checkpoint work separate; periodic cleaning off must not disable hard quotas.
-- [ ] **Step 4: Run the focused tests and all Rust quality gates;** verify exact source text survives preview generation and pinned-over-budget state is explicit.
-- [ ] **Step 5: Commit** with message `feat: add bounded search and history quotas` plus Junie trailer.
+- [x] **Step 1: Add focused tests** `v1_database_migrates_to_fts_schema_v2`, `duplicate_moves_to_top_when_wall_clock_moves_backwards`, `search_finds_substring_inside_word`, `search_handles_unicode`, `short_query_fallback_finds_substring`, `query_is_parameterized`, `page_is_bounded`, `count_limit_applies_with_periodic_cleaning_off`, `byte_limit_applies_with_periodic_cleaning_off`, `pinned_rows_are_not_evicted`, `pinned_over_budget_rejects_new_capture`, `storage_usage_separates_logical_and_physical_bytes`, `rejects_search_query_over_4_kib`, and `preview_is_bounded_but_full_text_is_preserved`.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 4; the focused search/quota tests were first executed after implementation. This is a process deviation, not a red/green claim; run focused tests red before implementation for every remaining behavior task.
+- [x] **Step 3: Implement the v1-to-v2 migration with FTS5 trigram and monotonic `copy_order`, literal-safe substring search for queries of at least three Unicode characters, bounded `instr` fallback for shorter queries, 512-byte previews, 100-row pages, and transactional count/logical-byte enforcement.** Keep user copy timestamps unchanged; order recency by `copy_order`, initialized from legacy timestamp/id order. Keep scheduled retention/checkpoint work separate; periodic cleaning off must not disable hard quotas. Report database/WAL/SHM bytes without treating them as a strict cap.
+- [x] **Step 4: Run the focused tests and all Rust quality gates;** verify exact source text survives preview generation and pinned-over-budget state is explicit.
+- [x] **Step 5: Commit** Task 4 separately with message `feat: add bounded history search and quotas` plus Junie trailer. Task 3 is already in focused commit `2ae3d89`.
 
 ### Task 5: X11 ownership and bounded transfer state machine
 

@@ -3,25 +3,37 @@
 use std::fs::{self, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use crate::maintenance::limits::{
+    Limits, MAX_PAGE_SIZE, MAX_PREVIEW_BYTES, MAX_SEARCH_QUERY_BYTES, StorageUsage,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use super::HistoryError;
 use super::migrations;
-use super::model::{Entry, MAX_ENTRY_BYTES, SaveOutcome};
+use super::model::{Entry, EntrySummary, SaveOutcome};
 
 const DATABASE_FILE_MODE: u32 = 0o600;
-const MAX_RECENT_LIMIT: u16 = 100;
 
 pub struct HistoryStore {
     connection: Connection,
+    path: PathBuf,
+    owner_uid: u32,
+    limits: Limits,
 }
 
 impl HistoryStore {
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
+        Self::open_with_limits(path, Limits::default())
+    }
+
+    pub fn open_with_limits(path: &Path, limits: Limits) -> Result<Self, HistoryError> {
+        if !limits.is_valid() {
+            return Err(HistoryError::InvalidLimits);
+        }
         if !path.is_absolute() {
             return Err(HistoryError::UnsafePath(path.to_path_buf()));
         }
@@ -41,7 +53,12 @@ impl HistoryStore {
         }
         connection.execute_batch("PRAGMA foreign_keys=ON;")?;
         migrations::migrate(&mut connection)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            path: path.to_path_buf(),
+            owner_uid: parent_metadata.uid(),
+            limits,
+        })
     }
 
     pub fn save_text(&mut self, text: &str, copied_at: i64) -> Result<SaveOutcome, HistoryError> {
@@ -49,10 +66,17 @@ impl HistoryStore {
             return Err(HistoryError::EmptyText);
         }
         let bytes = text.len();
-        if bytes > MAX_ENTRY_BYTES {
+        if bytes > self.limits.max_entry_bytes {
             return Err(HistoryError::EntryTooLarge {
                 bytes,
-                max: MAX_ENTRY_BYTES,
+                max: self.limits.max_entry_bytes,
+            });
+        }
+        let additional_bytes = i64::try_from(bytes).map_err(|_| HistoryError::InvalidLimits)?;
+        if additional_bytes as u64 > self.limits.max_history_bytes {
+            return Err(HistoryError::ItemExceedsHistoryBudget {
+                bytes,
+                max: self.limits.max_history_bytes,
             });
         }
 
@@ -62,7 +86,7 @@ impl HistoryStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let duplicate_id = {
             let mut statement = transaction.prepare(
-                "SELECT id, text FROM history_entries WHERE content_hash = ?1 ORDER BY copied_at DESC, id DESC",
+                "SELECT id, text FROM history_entries WHERE content_hash = ?1 ORDER BY copy_order DESC, id DESC",
             )?;
             let mut rows = statement.query(params![digest.as_slice()])?;
             let mut duplicate_id = None;
@@ -78,17 +102,35 @@ impl HistoryStore {
         };
 
         if let Some(id) = duplicate_id {
+            let copy_order = next_copy_order(&transaction)?;
             transaction.execute(
-                "UPDATE history_entries SET copied_at = ?1 WHERE id = ?2",
-                params![copied_at, id],
+                "UPDATE history_entries SET copied_at = ?1, copy_order = ?2 WHERE id = ?3",
+                params![copied_at, copy_order, id],
+            )?;
+            enforce_storage_limits(
+                &transaction,
+                0,
+                0,
+                self.limits.max_entries,
+                self.limits.max_history_bytes,
             )?;
             transaction.commit()?;
             return Ok(SaveOutcome::Duplicate(id));
         }
 
+        enforce_storage_limits(
+            &transaction,
+            1,
+            additional_bytes,
+            self.limits.max_entries,
+            self.limits.max_history_bytes,
+        )?;
+
+        let copy_order = next_copy_order(&transaction)?;
         transaction.execute(
-            "INSERT INTO history_entries (text, content_hash, copied_at) VALUES (?1, ?2, ?3)",
-            params![text, digest.as_slice(), copied_at],
+            "INSERT INTO history_entries (text, content_hash, copied_at, copy_order)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![text, digest.as_slice(), copied_at, copy_order],
         )?;
         let id = transaction.last_insert_rowid();
         transaction.commit()?;
@@ -121,19 +163,215 @@ impl HistoryStore {
             .map_err(HistoryError::from)
     }
 
+    pub fn get_text(&self, id: i64) -> Result<Option<String>, HistoryError> {
+        self.connection
+            .query_row(
+                "SELECT text FROM history_entries WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(HistoryError::from)
+    }
+
     pub fn list_recent(&self, limit: u16) -> Result<Vec<Entry>, HistoryError> {
-        if limit > MAX_RECENT_LIMIT {
-            return Err(HistoryError::ResultLimitExceeded {
-                limit,
-                max: MAX_RECENT_LIMIT,
-            });
-        }
+        validate_page_limit(limit)?;
         let mut statement = self.connection.prepare(
-            "SELECT id, text, copied_at, pinned FROM history_entries ORDER BY copied_at DESC, id DESC LIMIT ?1",
+            "SELECT id, text, copied_at, pinned FROM history_entries ORDER BY copy_order DESC, id DESC LIMIT ?1",
         )?;
         let rows = statement.query_map(params![limit], entry_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(HistoryError::from)
+    }
+
+    pub fn page(&self, offset: u32, limit: u16) -> Result<Vec<EntrySummary>, HistoryError> {
+        validate_page_limit(limit)?;
+        let mut statement = self.connection.prepare(
+            "SELECT id, substr(text, 1, 513), copied_at, pinned
+             FROM history_entries
+             ORDER BY pinned DESC, copy_order DESC, id DESC
+             LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = statement.query_map(params![limit, offset], entry_summary_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(HistoryError::from)
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        offset: u32,
+        limit: u16,
+    ) -> Result<Vec<EntrySummary>, HistoryError> {
+        validate_page_limit(limit)?;
+        if query.len() > MAX_SEARCH_QUERY_BYTES {
+            return Err(HistoryError::SearchQueryTooLarge {
+                bytes: query.len(),
+                max: MAX_SEARCH_QUERY_BYTES,
+            });
+        }
+        if query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut statement = if query.chars().count() < 3 || query.contains('\0') {
+            self.connection.prepare(
+                "SELECT id, substr(text, 1, 513), copied_at, pinned
+                 FROM history_entries
+                 WHERE instr(text, ?1) > 0
+                 ORDER BY pinned DESC, copy_order DESC, id DESC
+                 LIMIT ?2 OFFSET ?3",
+            )?
+        } else {
+            self.connection.prepare(
+                "SELECT id, substr(text, 1, 513), copied_at, pinned
+                 FROM history_entries
+                 WHERE id IN (
+                     SELECT rowid FROM history_fts WHERE history_fts MATCH ?1
+                 )
+                 ORDER BY pinned DESC, copy_order DESC, id DESC
+                 LIMIT ?2 OFFSET ?3",
+            )?
+        };
+        let search_term = if query.chars().count() < 3 || query.contains('\0') {
+            query.to_owned()
+        } else {
+            fts_literal_phrase(query)
+        };
+        let rows =
+            statement.query_map(params![search_term, limit, offset], entry_summary_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(HistoryError::from)
+    }
+
+    pub fn storage_usage(&self) -> Result<StorageUsage, HistoryError> {
+        let (entry_count, logical_text_bytes): (i64, i64) = self.connection.query_row(
+            "SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0)
+             FROM history_entries",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let wal_path = sidecar_path(&self.path, "-wal");
+        let shm_path = sidecar_path(&self.path, "-shm");
+        Ok(StorageUsage {
+            entry_count: entry_count as u64,
+            logical_text_bytes: logical_text_bytes as u64,
+            database_bytes: physical_file_size(&self.path, self.owner_uid)?,
+            wal_bytes: physical_file_size(&wal_path, self.owner_uid)?,
+            shm_bytes: physical_file_size(&shm_path, self.owner_uid)?,
+        })
+    }
+}
+
+fn validate_page_limit(limit: u16) -> Result<(), HistoryError> {
+    if limit > MAX_PAGE_SIZE {
+        return Err(HistoryError::ResultLimitExceeded {
+            limit,
+            max: MAX_PAGE_SIZE,
+        });
+    }
+    Ok(())
+}
+
+fn entry_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntrySummary> {
+    let prefix: String = row.get(1)?;
+    Ok(EntrySummary {
+        id: row.get(0)?,
+        preview: preview_from_prefix(&prefix),
+        copied_at: row.get(2)?,
+        pinned: row.get(3)?,
+    })
+}
+
+fn preview_from_prefix(prefix: &str) -> String {
+    let mut end = 0;
+    for (index, character) in prefix.char_indices() {
+        let next = index + character.len_utf8();
+        if next > MAX_PREVIEW_BYTES {
+            break;
+        }
+        end = next;
+    }
+    let mut preview = prefix[..end].to_owned();
+    if end < prefix.len() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn fts_literal_phrase(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
+fn enforce_storage_limits(
+    transaction: &Transaction<'_>,
+    additional_entries: i64,
+    additional_bytes: i64,
+    max_entries: u32,
+    max_history_bytes: u64,
+) -> Result<(), HistoryError> {
+    let (mut current_entries, mut current_bytes): (i64, i64) = transaction.query_row(
+        "SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0)
+         FROM history_entries",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let max_entries = i64::from(max_entries);
+    let max_history_bytes =
+        i64::try_from(max_history_bytes).map_err(|_| HistoryError::InvalidLimits)?;
+    let exceeds_limits = |entries: i64, bytes: i64| {
+        entries.saturating_add(additional_entries) > max_entries
+            || bytes.saturating_add(additional_bytes) > max_history_bytes
+    };
+    if !exceeds_limits(current_entries, current_bytes) {
+        return Ok(());
+    }
+
+    let mut statement = transaction.prepare(
+        "SELECT id, length(CAST(text AS BLOB))
+         FROM history_entries
+         WHERE pinned = 0
+         ORDER BY copy_order ASC, id ASC",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut evicted_ids = Vec::new();
+    while exceeds_limits(current_entries, current_bytes) {
+        let Some(row) = rows.next()? else {
+            return Err(HistoryError::PinnedCapacityExceeded);
+        };
+        let id: i64 = row.get(0)?;
+        let bytes: i64 = row.get(1)?;
+        evicted_ids.push(id);
+        current_entries -= 1;
+        current_bytes -= bytes;
+    }
+    drop(rows);
+    drop(statement);
+
+    for id in evicted_ids {
+        transaction.execute("DELETE FROM history_entries WHERE id = ?1", params![id])?;
+    }
+    Ok(())
+}
+
+fn sidecar_path(database_path: &Path, suffix: &str) -> PathBuf {
+    let mut path = database_path.as_os_str().to_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+fn physical_file_size(path: &Path, expected_uid: u32) -> Result<u64, HistoryError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if metadata.file_type().is_file()
+                && metadata.uid() == expected_uid
+                && metadata.permissions().mode() & 0o077 == 0 =>
+        {
+            Ok(metadata.len())
+        }
+        Ok(_) => Err(HistoryError::UnsafePath(path.to_path_buf())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(HistoryError::Io(error)),
     }
 }
 
@@ -148,6 +386,16 @@ fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 
 fn content_digest(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+fn next_copy_order(transaction: &Transaction<'_>) -> Result<i64, HistoryError> {
+    transaction
+        .query_row(
+            "SELECT coalesce(max(copy_order), 0) + 1 FROM history_entries",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(HistoryError::from)
 }
 
 fn validate_private_directory(path: &Path, metadata: &Metadata) -> Result<(), HistoryError> {
