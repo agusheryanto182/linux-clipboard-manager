@@ -11,7 +11,7 @@ GTK4 runtime/development packages `4.8.3+ds-2+deb12u1` are installed (`gtk4.pc` 
 | Component | Candidate | Evidence and remaining work |
 |---|---|---|
 | X11 clipboard | `x11rb` 0.14.0 + XFixes | Rust probe received owner change on a custom selection and transferred 128 KiB with `INCR`. This was a synthetic same-client transfer, not external-app interoperability. |
-| Native UI | GTK4 / gtk4-rs 0.11.5, feature `v4_8` | Registered native undecorated window became visible/active; `SearchEntry` focus reached its `GtkText` child. Placement, focus restoration, shortcut activation, and theme remain to test. |
+| Native UI | GTK4 / gtk4-rs 0.11.5, feature `v4_8` | Registered native undecorated window became visible and `SearchEntry` focus reached its `GtkText` child. Window-manager `is_active` varied between runs; reliable activation, placement, focus restoration, shortcut activation, and theme remain to test. |
 | Database | system SQLite 3.40.1 + `rusqlite` 0.44.0 | FTS5 trigram query, online backup to an in-memory connection, and snapshot serialization passed. Verify substring/Unicode semantics and audit the optional serialization feature before product use. |
 | Compression/encryption | `zstd` 0.14.5 (system libzstd 1.5.4) + `age` 0.12.1 | Synthetic round trips passed; an incorrect age identity was rejected. Verify streaming, recovery-key export/import, corruption, interruption, licenses, and advisories. |
 | Keyring | GNOME Secret Service; Rust `keyring` candidate | Service is active. No entry was accessed; implementation and isolated CRUD/locked-keyring tests remain. |

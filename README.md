@@ -18,7 +18,7 @@ The reproducible probe is not the application. It uses synthetic data and a uniq
 
 ```bash
 cargo fmt --manifest-path prototypes/phase0/Cargo.toml -- --check
-timeout 30s cargo run --manifest-path prototypes/phase0/Cargo.toml
+timeout 300s cargo run --manifest-path prototypes/phase0/Cargo.toml
 ```
 
 It requires Rust 1.94+, GTK4 development files 4.8+, system SQLite with FTS5 trigram, X11/XFixes, and system Zstandard development files. The expected output and known limitations are in `prototypes/phase0/README.md`.

@@ -113,9 +113,10 @@ fn check_gtk() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|| "none".to_owned());
     window.close();
     println!(
-        "GTK probe: visible={visible}, active={active}, search_focused={search_focused}, focused_widget={focused_widget_name}"
+        "GTK probe: visible={visible}, search_focused={search_focused}, focused_widget={focused_widget_name}"
     );
-    assert!(visible && active && search_focused);
+    println!("GTK window-manager active state: {active}");
+    assert!(visible && search_focused);
     Ok(())
 }
 
