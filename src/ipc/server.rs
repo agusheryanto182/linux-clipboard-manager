@@ -186,32 +186,33 @@ pub fn handle_client(
     mut stream: UnixStream,
     started_at: Instant,
 ) -> Result<ServerAction, ServerError> {
+    handle_client_with(&mut stream, &mut |request| {
+        Ok(default_response(request, started_at))
+    })
+}
+
+fn handle_client_with(
+    stream: &mut UnixStream,
+    handler: &mut impl FnMut(Request) -> Result<Response, ServerError>,
+) -> Result<ServerAction, ServerError> {
     stream.set_read_timeout(Some(CLIENT_TIMEOUT))?;
     stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
-    let request: RequestEnvelope = read_frame(&mut stream)?;
+    let request: RequestEnvelope = read_frame(stream)?;
     let (response, action) = match validate_protocol_version(request.protocol_version) {
         Err(ProtocolError::UnsupportedVersion { .. }) => (
             Response::Error(ErrorCode::UnsupportedVersion),
             ServerAction::Continue,
         ),
         Ok(()) => match request.request {
-            Request::Ping => (Response::Pong, ServerAction::Continue),
-            Request::Status => (
-                Response::Status(DaemonStatus {
-                    daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    uptime_seconds: started_at.elapsed().as_secs(),
-                    capture: CaptureState::Unavailable,
-                }),
-                ServerAction::Continue,
-            ),
             Request::Shutdown => (Response::Pong, ServerAction::Shutdown),
+            request => (handler(request)?, ServerAction::Continue),
         },
     };
     let response = ResponseEnvelope {
         protocol_version: PROTOCOL_VERSION,
         response,
     };
-    write_frame(&mut stream, &response)?;
+    write_frame(stream, &response)?;
     Ok(action)
 }
 
@@ -220,10 +221,20 @@ pub fn serve(
     started_at: Instant,
     socket_path: &Path,
 ) -> Result<(), ServerError> {
+    serve_with_handler(listener, socket_path, |request| {
+        Ok(default_response(request, started_at))
+    })
+}
+
+pub fn serve_with_handler(
+    listener: UnixListener,
+    socket_path: &Path,
+    mut handler: impl FnMut(Request) -> Result<Response, ServerError>,
+) -> Result<(), ServerError> {
     let bound_socket = fs::symlink_metadata(socket_path)?;
     loop {
         match listener.accept() {
-            Ok((stream, _)) => match handle_client(stream, started_at) {
+            Ok((mut stream, _)) => match handle_client_with(&mut stream, &mut handler) {
                 Ok(ServerAction::Shutdown) => {
                     drop(listener);
                     remove_bound_socket(socket_path, &bound_socket)?;
@@ -235,6 +246,18 @@ pub fn serve(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(ServerError::Io(error)),
         }
+    }
+}
+
+fn default_response(request: Request, started_at: Instant) -> Response {
+    match request {
+        Request::Ping => Response::Pong,
+        Request::Status => Response::Status(DaemonStatus {
+            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+            uptime_seconds: started_at.elapsed().as_secs(),
+            capture: CaptureState::Unavailable,
+        }),
+        _ => Response::Error(ErrorCode::InvalidRequest),
     }
 }
 

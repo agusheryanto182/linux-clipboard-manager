@@ -20,6 +20,30 @@ pub enum Request {
     Ping,
     Status,
     Shutdown,
+    Page {
+        offset: u32,
+        limit: u16,
+    },
+    Search {
+        query: String,
+        offset: u32,
+        limit: u16,
+    },
+    GetText {
+        id: i64,
+    },
+    Restore {
+        id: i64,
+    },
+    Pause,
+    Resume,
+    Pin {
+        id: i64,
+        pinned: bool,
+    },
+    Delete {
+        id: i64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -39,6 +63,10 @@ pub struct ResponseEnvelope {
 pub enum Response {
     Pong,
     Status(DaemonStatus),
+    Entries(Vec<crate::history::EntrySummary>),
+    Text(Option<String>),
+    Ack,
+    Changed(bool),
     Error(ErrorCode),
 }
 
@@ -64,6 +92,8 @@ pub enum ErrorCode {
     InvalidRequest,
     UnsupportedVersion,
     TemporarilyUnavailable,
+    NotFound,
+    CapacityBlocked,
 }
 
 #[derive(Debug)]

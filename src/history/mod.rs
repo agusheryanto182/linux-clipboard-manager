@@ -1,6 +1,7 @@
 pub mod migrations;
 pub mod model;
 pub mod store;
+pub mod worker;
 
 use std::io;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 pub use crate::maintenance::limits::StorageUsage;
 pub use model::{Entry, EntrySummary, MAX_ENTRY_BYTES, SaveOutcome};
 pub use store::HistoryStore;
+pub use worker::{HistoryClient, HistoryClientError, HistoryWorkerError};
 
 #[derive(Debug)]
 pub enum HistoryError {

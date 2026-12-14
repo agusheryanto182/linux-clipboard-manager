@@ -81,7 +81,7 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 - [x] **Step 1: Write failing socket tests** `status_client_round_trips_with_daemon`, `socket_mode_is_0600`, `runtime_directory_mode_is_0700`, `active_socket_is_never_unlinked`, `stale_owned_socket_can_be_recovered`, `missing_xdg_runtime_dir_returns_error`, `symlinked_runtime_directory_is_rejected`, `insecure_runtime_directory_is_rejected`, and `non_socket_path_is_not_removed`. Use unique private `tempfile` runtime directories and never the user’s real runtime socket.
 - [x] **Step 2: Run `cargo test --test ipc_server`;** the tests failed on the missing client/server APIs before implementation.
 - [x] **Step 3: Implement the synchronous bounded server/client and `clipboardd`, `clipboard status`, and `clipboard daemon stop` commands.** Handle one connection at a time with a 2-second read/write timeout (the X11 and storage workers remain independent); reject symlink/non-socket paths; probe an existing socket before stale cleanup; remove only an owned stale socket; set restrictive permissions; do not log frame contents. Do not start/enable the service.
-- [x] **Step 4: Add the process-level `daemon_cli_status_single_instance_and_stale_restart` test and the user unit** ordered after `graphical-session.target`, running as the current user, using the system journal, with `ExecStop=/usr/bin/clipboard daemon stop`, and without enabling it. Keep GTK absent from the daemon target.
+- [x] **Step 4: Add the process-level `daemon_cli_status_single_instance_and_stale_restart` test using hidden `--test-selection _JUNIE_TEST_CLIPBOARD` and temporary `XDG_RUNTIME_DIR`/`XDG_DATA_HOME`, plus the user unit** ordered after `graphical-session.target`, running as the current user, using the system journal, with `ExecStop=/usr/bin/clipboard daemon stop`, and without enabling it. Keep GTK absent from the daemon target; the test never reads the real selection or user database.
 - [x] **Step 5: Run the nine socket tests and one process-lifecycle test, then `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** verify mode bits, active-socket preservation, CLI status, single-instance rejection, graceful stop, and stale restart.
 - [x] **Step 6: Commit** with message `feat: add headless daemon and local IPC` plus Junie trailer.
 
@@ -141,7 +141,7 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 
 **Interfaces:**
 - Consumes Task 5 `CaptureEvent`/transfer state; uses `x11rb` 0.14.0 with XFixes and `mio` 1.2.6 (`os-poll`, `os-ext`), no async runtime.
-- Produces `ClipboardBackend::connect(display: Option<&str>) -> Result<(ClipboardBackend, ClipboardControl), BackendError>`, `ClipboardBackend::connect_with_selection(display: Option<&str>, selection_name: &str) -> Result<(ClipboardBackend, ClipboardControl), BackendError>` for synthetic tests, `ClipboardBackend::run(self, captures: SyncSender<CaptureEvent>) -> Result<(), BackendError>`, and bounded `ClipboardControl::send(command: ClipboardCommand) -> Result<(), BackendError>` with `ClipboardCommand::{SetClipboardText(String), Pause, Resume, Shutdown}`.
+- Produces `ClipboardBackend::connect(display: Option<&str>) -> Result<(ClipboardBackend, ClipboardControl), BackendError>`, `ClipboardBackend::connect_with_selection(display: Option<&str>, selection_name: &str) -> Result<(ClipboardBackend, ClipboardControl), BackendError>` for synthetic tests, `ClipboardBackend::run<C: CaptureSink>(self, captures: C) -> Result<(), BackendError>`, and bounded `ClipboardControl::send(command: ClipboardCommand) -> Result<(), BackendError>` with `ClipboardCommand::{SetClipboardText(String), Pause, Resume, Shutdown}`.
 - The sole event-loop thread owns the `RustConnection`; register `RustConnection::stream().as_raw_fd()` with `mio::Poll`, wake it through `mio::Waker`, and use the poll timeout for the nearest transfer deadline. Drain `poll_for_event()` before sleeping and after readiness. This avoids busy polling, a second X11 wake connection, and a timer thread.
 
 - [x] **Step 1: Write the headless unit test** `mio_waker_releases_waiting_event_loop` without an X server. Do not put an active-display test in the default `cargo test` suite.
@@ -152,17 +152,20 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 
 ### Task 7: Connect daemon IPC, history worker, and clipboard backend
 
-**Files:** Modify `src/daemon.rs`, `src/ipc/{protocol.rs,server.rs}`, `src/bin/clipboardd.rs`; add `tests/daemon_integration.rs`.
+**Files:** Create `src/history/worker.rs`, `tests/daemon_integration.rs`, and `examples/daemon_custom_selection_probe.rs`; modify `src/history/mod.rs`, `src/clipboard/transfer.rs`, `src/clipboard/x11.rs`, `src/daemon.rs`, `src/ipc/{protocol.rs,server.rs}`, and `src/bin/clipboard.rs`.
 
 **Interfaces:**
-- Consumes Tasks 1–6. Extend the versioned IPC request set with bounded history page/search, get-text, pause/resume, and status; keep V1 request framing and backward-compatible `Ping`/`Status`.
-- Produces one bounded X11-to-history command channel and the daemon lifecycle that starts storage, IPC, and X11 workers without blocking X11 event handling on SQLite.
+- Consumes Tasks 1–6. Extend V1 with `Request::{Page { offset, limit }, Search { query, offset, limit }, GetText { id }, Restore { id }, Pause, Resume, Pin { id, pinned }, Delete { id }}` and `Response::{Entries(Vec<EntrySummary>), Text(Option<String>), Ack, Changed(bool)}`; keep `Ping`, `Status`, and `Shutdown` compatible. Derive serde for `EntrySummary`.
+- Produces `HistoryClient::spawn(store: HistoryStore, queue_capacity: usize) -> Result<(HistoryClient, JoinHandle<()>), HistoryWorkerError>`, `HistoryClient::{try_capture, page, search, get_text, set_pinned, delete, shutdown}`, and a bounded `CaptureSink` implementation over the history-command channel.
+- Produces `ClipboardControl::new(sender: SyncSender<ClipboardCommand>, waker: X11EventWaker)` for the daemon/test harness and `DaemonService::new(history: HistoryClient, clipboard: ClipboardControl, started_at: Instant)` plus `handle_request(&mut self, request: Request) -> Result<Response, ServerError>` for status/history/restore/pause/resume dispatch.
+- Produces `serve_with_handler(listener: UnixListener, socket_path: &Path, handler: impl FnMut(Request) -> Result<Response, ServerError>)` and `daemon::run_with_paths(runtime_dir: &Path, data_dir: &Path, selection_name: &str)`; packaged `clipboardd` uses `CLIPBOARD`. Tests/examples pass only `_JUNIE_TEST_CLIPBOARD`.
 
-- [ ] **Step 1: Write failing integration tests** `daemon_status_reports_capture_state`, `capture_persists_and_searches_through_ipc`, `restore_command_does_not_create_capture_loop`, `daemon_restarts_with_history_persisted`, and `bounded_queue_reports_overload` using synthetic messages/custom atoms and isolated XDG dirs.
-- [ ] **Step 2: Run the integration tests** and verify they fail before wiring the components.
-- [ ] **Step 3: Connect workers with bounded channels and explicit shutdown/error propagation;** expose only IDs/previews unless `get-text` is explicitly requested. Do not include clipboard data in tracing.
-- [ ] **Step 4: Run all Rust gates and target manual checks** for daemon start/status/restart; do not enable the user service or register the GNOME shortcut.
-- [ ] **Step 5: Commit** with message `feat: connect daemon clipboard and history services` plus Junie trailer.
+- [x] **Step 1: Add integration tests** `daemon_status_reports_capture_state`, `capture_persists_and_searches_through_ipc`, `restore_command_does_not_create_capture_loop`, `daemon_restarts_with_history_persisted`, and unit test `bounded_queue_reports_overload`. They use temporary data/runtime directories and synthetic `CaptureEvent`s; default tests do not start a `CLIPBOARD` backend.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 7; the daemon/worker integration tests were first executed after the APIs were wired. This is a process deviation; focused tests for future behavior work must run red first.
+- [x] **Step 3: Implement one SQLite worker with a bounded command queue, the IPC dispatcher and versioned request/response variants, and daemon lifecycle that connects X11 capture directly through `CaptureSink`.** X11 never waits for SQLite; queue overload is observable and clipboard text is never logged.
+- [x] **Step 4: Add `daemon_custom_selection_probe`** to start `run_with_paths`, capture an external synthetic selection, issue IPC restore, read restored owner data, and assert the resulting selection event is not re-captured. It never uses real `CLIPBOARD`; no desktop service/shortcut is enabled.
+- [x] **Step 5: Run all Rust quality gates and the manual custom-selection daemon example;** persistence across worker restart, search/page over IPC, graceful stop, and no clipboard feedback loop all pass.
+- [x] **Step 6: Commit** with message `feat: connect daemon history and clipboard` plus Junie trailer.
 
 ## Later milestones (task-level plans are added when entering each phase)
 

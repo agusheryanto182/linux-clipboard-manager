@@ -20,9 +20,9 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use super::transfer::{
-    CaptureEvent, CaptureOrderer, IncrReceiver, MAX_ACTIVE_TRANSFERS, MAX_TRANSFER_BYTES,
-    OUTGOING_CHUNK_BYTES, TRANSFER_HARD_TIMEOUT, TRANSFER_IDLE_TIMEOUT, TextEncoding,
-    TransferError, TransferProgress,
+    CaptureEvent, CaptureOrderer, CaptureQueueError, CaptureSink, IncrReceiver,
+    MAX_ACTIVE_TRANSFERS, MAX_TRANSFER_BYTES, OUTGOING_CHUNK_BYTES, TRANSFER_HARD_TIMEOUT,
+    TRANSFER_IDLE_TIMEOUT, TextEncoding, TransferError, TransferProgress,
 };
 
 const X11_TOKEN: Token = Token(0);
@@ -47,6 +47,10 @@ pub struct ClipboardControl {
 }
 
 impl ClipboardControl {
+    pub fn new(sender: SyncSender<ClipboardCommand>, waker: X11EventWaker) -> Self {
+        Self { sender, waker }
+    }
+
     pub fn send(&self, command: ClipboardCommand) -> Result<(), BackendError> {
         if let ClipboardCommand::SetClipboardText(text) = &command
             && text.len() > MAX_TRANSFER_BYTES
@@ -70,6 +74,14 @@ impl ClipboardControl {
                 return Err(io::Error::other("clipboard X11 event loop has stopped").into());
             }
         }
+        self.waker.wake()?;
+        Ok(())
+    }
+
+    pub fn shutdown(&self) -> Result<(), BackendError> {
+        self.sender
+            .send(ClipboardCommand::Shutdown)
+            .map_err(|_| io::Error::other("clipboard X11 event loop has stopped"))?;
         self.waker.wake()?;
         Ok(())
     }
@@ -253,10 +265,10 @@ impl ClipboardBackend {
             recording: true,
             owned_text: None,
         };
-        Ok((backend, ClipboardControl { sender, waker }))
+        Ok((backend, ClipboardControl::new(sender, waker)))
     }
 
-    pub fn run(mut self, captures: SyncSender<CaptureEvent>) -> Result<(), BackendError> {
+    pub fn run<C: CaptureSink>(mut self, captures: C) -> Result<(), BackendError> {
         let mut events = Events::with_capacity(32);
         self.capture_current_owner(&captures)?;
         loop {
@@ -280,10 +292,7 @@ impl ClipboardBackend {
         }
     }
 
-    fn handle_commands(
-        &mut self,
-        captures: &SyncSender<CaptureEvent>,
-    ) -> Result<bool, BackendError> {
+    fn handle_commands(&mut self, captures: &dyn CaptureSink) -> Result<bool, BackendError> {
         loop {
             match self.commands.try_recv() {
                 Ok(ClipboardCommand::SetClipboardText(text)) => {
@@ -317,10 +326,7 @@ impl ClipboardBackend {
         }
     }
 
-    fn drain_x11_events(
-        &mut self,
-        captures: &SyncSender<CaptureEvent>,
-    ) -> Result<(), BackendError> {
+    fn drain_x11_events(&mut self, captures: &dyn CaptureSink) -> Result<(), BackendError> {
         while let Some(event) = self.connection.poll_for_event()? {
             self.handle_event(event, captures)?;
         }
@@ -330,7 +336,7 @@ impl ClipboardBackend {
     fn handle_event(
         &mut self,
         event: Event,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         match event {
             Event::XfixesSelectionNotify(event) if event.selection == self.atoms.selection => {
@@ -350,10 +356,7 @@ impl ClipboardBackend {
         Ok(())
     }
 
-    fn capture_current_owner(
-        &mut self,
-        captures: &SyncSender<CaptureEvent>,
-    ) -> Result<(), BackendError> {
+    fn capture_current_owner(&mut self, captures: &dyn CaptureSink) -> Result<(), BackendError> {
         let owner = self
             .connection
             .get_selection_owner(self.atoms.selection)?
@@ -366,7 +369,7 @@ impl ClipboardBackend {
         &mut self,
         owner: u32,
         request_time: u32,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         if owner == self.owner_window {
             return Ok(());
@@ -449,7 +452,7 @@ impl ClipboardBackend {
     fn handle_selection_notify(
         &mut self,
         event: x11rb::protocol::xproto::SelectionNotifyEvent,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         if event.selection != self.atoms.selection || event.requestor == self.owner_window {
             return Ok(());
@@ -553,7 +556,7 @@ impl ClipboardBackend {
     fn handle_property_notify(
         &mut self,
         event: x11rb::protocol::xproto::PropertyNotifyEvent,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         if self
             .incoming
@@ -574,7 +577,7 @@ impl ClipboardBackend {
     fn receive_incr_chunk(
         &mut self,
         requestor: u32,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         let property = self
             .connection
@@ -618,7 +621,7 @@ impl ClipboardBackend {
         &mut self,
         requestor: u32,
         text: String,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         let Some(capture) = self.incoming.remove(&requestor) else {
             return Ok(());
@@ -641,7 +644,7 @@ impl ClipboardBackend {
     fn cancel_capture(
         &mut self,
         requestor: u32,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         let Some(capture) = self.incoming.remove(&requestor) else {
             return Ok(());
@@ -652,10 +655,7 @@ impl ClipboardBackend {
         self.deliver_captures(ready, captures)
     }
 
-    fn cancel_all_inbound(
-        &mut self,
-        captures: &SyncSender<CaptureEvent>,
-    ) -> Result<(), BackendError> {
+    fn cancel_all_inbound(&mut self, captures: &dyn CaptureSink) -> Result<(), BackendError> {
         let requestors: Vec<u32> = self.incoming.keys().copied().collect();
         for requestor in requestors {
             self.cancel_capture(requestor, captures)?;
@@ -666,20 +666,20 @@ impl ClipboardBackend {
     fn deliver_captures(
         &self,
         events: Vec<CaptureEvent>,
-        captures: &SyncSender<CaptureEvent>,
+        captures: &dyn CaptureSink,
     ) -> Result<(), BackendError> {
         for event in events {
             if event.text.is_empty() {
                 continue;
             }
-            match captures.try_send(event) {
+            match captures.try_send_capture(event) {
                 Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
+                Err(CaptureQueueError::Full) => {
                     eprintln!(
                         "clipboardd: capture queue is full; completed clipboard item dropped"
                     );
                 }
-                Err(TrySendError::Disconnected(_)) => {
+                Err(CaptureQueueError::Disconnected) => {
                     return Err(io::Error::other("history worker has stopped").into());
                 }
             }
@@ -918,10 +918,7 @@ impl ClipboardBackend {
             .map(|deadline| deadline.saturating_duration_since(now))
     }
 
-    fn expire_transfers(
-        &mut self,
-        captures: &SyncSender<CaptureEvent>,
-    ) -> Result<(), BackendError> {
+    fn expire_transfers(&mut self, captures: &dyn CaptureSink) -> Result<(), BackendError> {
         let now = Instant::now();
         let expired_inbound: Vec<u32> = self
             .incoming

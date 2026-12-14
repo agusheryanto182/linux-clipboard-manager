@@ -1,6 +1,7 @@
 //! Bounded X11 INCR transfer and capture ordering state.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 pub const MAX_TRANSFER_BYTES: usize = 256 * 1024;
@@ -15,6 +16,25 @@ pub struct CaptureEvent {
     pub observed_at: i64,
     pub generation: u64,
     pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureQueueError {
+    Full,
+    Disconnected,
+}
+
+pub trait CaptureSink: Send + Sync {
+    fn try_send_capture(&self, event: CaptureEvent) -> Result<(), CaptureQueueError>;
+}
+
+impl CaptureSink for SyncSender<CaptureEvent> {
+    fn try_send_capture(&self, event: CaptureEvent) -> Result<(), CaptureQueueError> {
+        self.try_send(event).map_err(|error| match error {
+            TrySendError::Full(_) => CaptureQueueError::Full,
+            TrySendError::Disconnected(_) => CaptureQueueError::Disconnected,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

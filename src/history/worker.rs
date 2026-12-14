@@ -1,0 +1,289 @@
+use std::io;
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::clipboard::transfer::{CaptureEvent, CaptureQueueError, CaptureSink};
+
+use super::{EntrySummary, HistoryError, HistoryStore};
+
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+enum HistoryCommand {
+    Capture(CaptureEvent),
+    Page {
+        offset: u32,
+        limit: u16,
+        reply: SyncSender<Result<Vec<EntrySummary>, HistoryError>>,
+    },
+    Search {
+        query: String,
+        offset: u32,
+        limit: u16,
+        reply: SyncSender<Result<Vec<EntrySummary>, HistoryError>>,
+    },
+    GetText {
+        id: i64,
+        reply: SyncSender<Result<Option<String>, HistoryError>>,
+    },
+    SetPinned {
+        id: i64,
+        pinned: bool,
+        reply: SyncSender<Result<bool, HistoryError>>,
+    },
+    Delete {
+        id: i64,
+        reply: SyncSender<Result<bool, HistoryError>>,
+    },
+    Shutdown,
+}
+
+#[derive(Clone)]
+pub struct HistoryClient {
+    sender: SyncSender<HistoryCommand>,
+}
+
+#[derive(Debug)]
+pub enum HistoryWorkerError {
+    InvalidQueueCapacity,
+    Io(io::Error),
+}
+
+impl std::fmt::Display for HistoryWorkerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidQueueCapacity => {
+                formatter.write_str("history queue capacity must be positive")
+            }
+            Self::Io(_) => formatter.write_str("cannot start history worker"),
+        }
+    }
+}
+
+impl std::error::Error for HistoryWorkerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::InvalidQueueCapacity => None,
+        }
+    }
+}
+
+impl From<io::Error> for HistoryWorkerError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug)]
+pub enum HistoryClientError {
+    QueueFull,
+    Stopped,
+    Timeout,
+    History(HistoryError),
+}
+
+impl std::fmt::Display for HistoryClientError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QueueFull => formatter.write_str("history worker queue is full"),
+            Self::Stopped => formatter.write_str("history worker has stopped"),
+            Self::Timeout => formatter.write_str("history worker did not answer in time"),
+            Self::History(error) => write!(formatter, "history request failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for HistoryClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::History(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl HistoryClient {
+    pub fn spawn(
+        store: HistoryStore,
+        queue_capacity: usize,
+    ) -> Result<(Self, JoinHandle<()>), HistoryWorkerError> {
+        if queue_capacity == 0 {
+            return Err(HistoryWorkerError::InvalidQueueCapacity);
+        }
+        let (sender, receiver) = mpsc::sync_channel(queue_capacity);
+        let worker = thread::Builder::new()
+            .name("clipboard-history".to_owned())
+            .spawn(move || worker_loop(store, receiver))?;
+        Ok((Self { sender }, worker))
+    }
+
+    pub fn try_capture(&self, event: CaptureEvent) -> Result<(), CaptureQueueError> {
+        self.try_send_capture(event)
+    }
+
+    pub fn page(&self, offset: u32, limit: u16) -> Result<Vec<EntrySummary>, HistoryClientError> {
+        self.request(|reply| HistoryCommand::Page {
+            offset,
+            limit,
+            reply,
+        })
+    }
+
+    pub fn search(
+        &self,
+        query: String,
+        offset: u32,
+        limit: u16,
+    ) -> Result<Vec<EntrySummary>, HistoryClientError> {
+        self.request(|reply| HistoryCommand::Search {
+            query,
+            offset,
+            limit,
+            reply,
+        })
+    }
+
+    pub fn get_text(&self, id: i64) -> Result<Option<String>, HistoryClientError> {
+        self.request(|reply| HistoryCommand::GetText { id, reply })
+    }
+
+    pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<bool, HistoryClientError> {
+        self.request(|reply| HistoryCommand::SetPinned { id, pinned, reply })
+    }
+
+    pub fn delete(&self, id: i64) -> Result<bool, HistoryClientError> {
+        self.request(|reply| HistoryCommand::Delete { id, reply })
+    }
+
+    pub fn shutdown(&self) -> Result<(), HistoryClientError> {
+        self.sender
+            .send(HistoryCommand::Shutdown)
+            .map_err(|_| HistoryClientError::Stopped)
+    }
+
+    fn request<T>(
+        &self,
+        make_command: impl FnOnce(SyncSender<Result<T, HistoryError>>) -> HistoryCommand,
+    ) -> Result<T, HistoryClientError> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.sender
+            .try_send(make_command(reply))
+            .map_err(map_send_error)?;
+        response
+            .recv_timeout(QUERY_TIMEOUT)
+            .map_err(map_receive_error)?
+            .map_err(HistoryClientError::History)
+    }
+}
+
+impl CaptureSink for HistoryClient {
+    fn try_send_capture(&self, event: CaptureEvent) -> Result<(), CaptureQueueError> {
+        self.sender
+            .try_send(HistoryCommand::Capture(event))
+            .map_err(|error| match error {
+                TrySendError::Full(_) => CaptureQueueError::Full,
+                TrySendError::Disconnected(_) => CaptureQueueError::Disconnected,
+            })
+    }
+}
+
+fn worker_loop(mut store: HistoryStore, receiver: Receiver<HistoryCommand>) {
+    while let Ok(command) = receiver.recv() {
+        match command {
+            HistoryCommand::Capture(event) => {
+                if let Err(error) = store.save_text(&event.text, event.observed_at) {
+                    eprintln!("clipboardd: history rejected a capture: {error}");
+                }
+            }
+            HistoryCommand::Page {
+                offset,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(store.page(offset, limit));
+            }
+            HistoryCommand::Search {
+                query,
+                offset,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(store.search(&query, offset, limit));
+            }
+            HistoryCommand::GetText { id, reply } => {
+                let _ = reply.send(store.get_text(id));
+            }
+            HistoryCommand::SetPinned { id, pinned, reply } => {
+                let _ = reply.send(store.set_pinned(id, pinned));
+            }
+            HistoryCommand::Delete { id, reply } => {
+                let _ = reply.send(store.delete(id));
+            }
+            HistoryCommand::Shutdown => break,
+        }
+    }
+}
+
+fn map_send_error<T>(error: TrySendError<T>) -> HistoryClientError {
+    match error {
+        TrySendError::Full(_) => HistoryClientError::QueueFull,
+        TrySendError::Disconnected(_) => HistoryClientError::Stopped,
+    }
+}
+
+fn map_receive_error(error: mpsc::RecvTimeoutError) -> HistoryClientError {
+    match error {
+        mpsc::RecvTimeoutError::Timeout => HistoryClientError::Timeout,
+        mpsc::RecvTimeoutError::Disconnected => HistoryClientError::Stopped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+
+    use tempfile::tempdir;
+
+    use crate::clipboard::transfer::{CaptureEvent, CaptureQueueError, CaptureSink};
+
+    use super::HistoryClient;
+
+    #[test]
+    fn bounded_queue_reports_overload() {
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        let client = HistoryClient { sender };
+        let event = || CaptureEvent {
+            owner: 1,
+            observed_at: 1,
+            generation: 1,
+            text: "synthetic bounded queue item".to_owned(),
+        };
+
+        assert_eq!(client.try_send_capture(event()), Ok(()));
+        assert_eq!(
+            client.try_send_capture(event()),
+            Err(CaptureQueueError::Full)
+        );
+    }
+
+    #[test]
+    fn worker_shutdown_drains_prior_capture() {
+        let directory = tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store =
+            crate::history::HistoryStore::open(&directory.path().join("history.db")).unwrap();
+        let (client, worker) = HistoryClient::spawn(store, 2).unwrap();
+        client
+            .try_send_capture(CaptureEvent {
+                owner: 1,
+                observed_at: 1,
+                generation: 1,
+                text: "synthetic shutdown item".to_owned(),
+            })
+            .unwrap();
+        client.shutdown().unwrap();
+        worker.join().unwrap();
+    }
+}

@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–6 are complete: the project has a version-1 bounded IPC contract, headless daemon lifecycle/status/stop commands, a private XDG SQLite history engine with FTS5 substring search/paging/deduplication/pins/mandatory logical quotas, a pure bounded transfer state machine, and a Mio/XFixes X11 backend. The backend has synthetic cross-client capture/restore evidence but is not yet wired to the daemon. GTK UI, scheduled maintenance, backups, and packaging remain unimplemented.
+- Phase 1 Tasks 1–7 are complete: the project has a versioned IPC contract, headless daemon, private XDG SQLite history/search/quotas, bounded X11 transfer state, and an XFixes/Mio backend wired to history and IPC. GTK UI, scheduled maintenance, backups, settings, and packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -32,11 +32,12 @@
 | Phase 1 Task 3: XDG SQLite history and exact deduplication | Complete |
 | Phase 1 Task 4: Search, paging, and mandatory quota enforcement | Complete; all tests and quality gates pass |
 | Phase 1 Task 5: Bounded clipboard transfer state machine | Complete; all tests and quality gates pass |
-| Phase 1 Task 6: X11 clipboard ownership and Mio event integration | Complete; tests and synthetic integration pass |
+| Phase 1 Task 6: X11 clipboard ownership and Mio event integration | Complete; committed as `26f8756` |
+| Phase 1 Task 7: Daemon, history worker, and clipboard integration | Complete; all tests and custom-selection example pass |
 
 ## Next actions
 
-1. Begin Phase 1 Task 7 with daemon, history worker, and clipboard backend integration.
+1. Begin Phase 2 with the GTK4 search popup.
 
 ## Phase 1 Task 1 verification
 
@@ -74,4 +75,10 @@
 - The headless Mio waker test passes, and `examples/x11_custom_selection_probe.rs` passes 128 KiB inbound capture and outbound restore through `INCR` between separate X11 clients on `_JUNIE_TEST_CLIPBOARD`.
 - The full 65-test suite, formatting, Clippy, locked release build, and diff checks pass. No real `CLIPBOARD`/`PRIMARY` selection, user shortcut, or service was used.
 - Test-first deviation: the Mio waker test was first executed after implementation; no red run was performed. Task 7 integration tests must run red before wiring components.
-- Task 6 is implemented and verified; its focused commit is pending.
+
+## Phase 1 Task 7 verification
+
+- Four isolated daemon/IPC integration tests pass: capture persistence/search, restore command routing without a feedback row, status, and history persistence across worker restart. The worker bounded-queue test also passes.
+- `examples/daemon_custom_selection_probe.rs` passes end to end using temporary XDG directories and `_JUNIE_DAEMON_TEST_CLIPBOARD`; it verifies capture, IPC search, restore, and no loop, without touching `CLIPBOARD` or `PRIMARY`.
+- The full 71-test suite, formatting, Clippy, locked release build, and diff checks pass.
+- Test-first deviation: Task 7 tests were first executed after the APIs were wired. This is recorded explicitly; future behavior work must run focused tests red before implementation.

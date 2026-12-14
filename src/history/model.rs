@@ -1,5 +1,7 @@
 //! Persistent clipboard history entry types.
 
+use serde::{Deserialize, Serialize};
+
 pub const MAX_ENTRY_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -10,7 +12,7 @@ pub struct Entry {
     pub pinned: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EntrySummary {
     pub id: i64,
     pub preview: String,
