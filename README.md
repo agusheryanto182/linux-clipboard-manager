@@ -23,6 +23,16 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --manifest-
 
 It requires Rust 1.94+, GTK4 development files 4.8+, system SQLite with FTS5 trigram, X11/XFixes, and system Zstandard development files. The expected output and known limitations are in `prototypes/phase0/README.md`.
 
+## Phase 1 custom-selection probe
+
+`examples/x11_custom_selection_probe.rs` uses a separate synthetic selection, `_JUNIE_TEST_CLIPBOARD`, to verify inbound and restored 128 KiB `INCR` transfers between two X11 clients. It never uses `CLIPBOARD` or `PRIMARY`:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --example x11_custom_selection_probe
+```
+
+This verifies protocol interoperability between the probe's two clients only; common desktop applications and clipboard managers still require manual testing.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.

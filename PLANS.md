@@ -137,18 +137,18 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 
 ### Task 6: X11 clipboard ownership and Mio event integration
 
-**Files:** Create `src/clipboard/x11.rs`, `examples/x11_custom_selection_probe.rs`, and a Mio wake unit test; modify the manifest, clipboard module, and architecture.
+**Files:** Create `src/clipboard/x11.rs`, `examples/x11_custom_selection_probe.rs`, and `tests/x11_waker.rs`; modify the manifest, clipboard module, and architecture.
 
 **Interfaces:**
 - Consumes Task 5 `CaptureEvent`/transfer state; uses `x11rb` 0.14.0 with XFixes and `mio` 1.2.6 (`os-poll`, `os-ext`), no async runtime.
 - Produces `ClipboardBackend::connect(display: Option<&str>) -> Result<(ClipboardBackend, ClipboardControl), BackendError>`, `ClipboardBackend::connect_with_selection(display: Option<&str>, selection_name: &str) -> Result<(ClipboardBackend, ClipboardControl), BackendError>` for synthetic tests, `ClipboardBackend::run(self, captures: SyncSender<CaptureEvent>) -> Result<(), BackendError>`, and bounded `ClipboardControl::send(command: ClipboardCommand) -> Result<(), BackendError>` with `ClipboardCommand::{SetClipboardText(String), Pause, Resume, Shutdown}`.
 - The sole event-loop thread owns the `RustConnection`; register `RustConnection::stream().as_raw_fd()` with `mio::Poll`, wake it through `mio::Waker`, and use the poll timeout for the nearest transfer deadline. Drain `poll_for_event()` before sleeping and after readiness. This avoids busy polling, a second X11 wake connection, and a timer thread.
 
-- [ ] **Step 1: Write the headless unit test** `mio_waker_releases_waiting_event_loop` without an X server. Do not put an active-display test in the default `cargo test` suite.
-- [ ] **Step 2: Run the focused unit test** to confirm the poller wake contract is absent.
-- [ ] **Step 3: Implement CLIPBOARD-only XFixes owner notifications, TARGETS/text conversion, ICCCM selection replies, INCR send/receive, owner-generation cancellation, and pause/resume/restore commands.** Ignore PRIMARY and self-owned changes; never claim `CLIPBOARD_MANAGER`. Keep event-loop channel bounded and transfer/IPC processing separate from SQLite.
-- [ ] **Step 4: Run the Mio unit test and `timeout 30s cargo run --example x11_custom_selection_probe`** on the target display using `_JUNIE_TEST_CLIPBOARD`; never use real `CLIPBOARD`. Xvfb is unavailable and must not be installed without approval. Record external-owner/clipboard-manager interoperability as a manual follow-up.
-- [ ] **Step 5: Run Rust quality gates and commit** with message `feat: monitor X11 clipboard ownership` plus Junie trailer.
+- [x] **Step 1: Write the headless unit test** `mio_waker_releases_waiting_event_loop` without an X server. Do not put an active-display test in the default `cargo test` suite.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 6; the Mio waker test was first executed after implementation. This is a process deviation, not a red/green claim; run the daemon/X11 integration tests red before Task 7 implementation.
+- [x] **Step 3: Implement CLIPBOARD-only XFixes owner notifications, TARGETS/UTF-8/STRING conversion, ICCCM selection replies, bounded INCR send/receive, owner-generation cancellation, and pause/resume/restore commands.** Ignore PRIMARY and self-owned changes; never claim `CLIPBOARD_MANAGER`. Keep event-loop channels bounded and transfer/IPC processing separate from SQLite.
+- [x] **Step 4: Run the Mio unit test and `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --example x11_custom_selection_probe`** on the target display using `_JUNIE_TEST_CLIPBOARD`; never use real `CLIPBOARD`. Xvfb is unavailable and must not be installed without approval. Record real-app/clipboard-manager interoperability as a manual follow-up.
+- [x] **Step 5: Run Rust quality gates and commit** with message `feat: monitor X11 clipboard ownership` plus Junie trailer.
 
 ### Task 7: Connect daemon IPC, history worker, and clipboard backend
 

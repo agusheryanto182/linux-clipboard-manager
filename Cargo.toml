@@ -11,10 +11,12 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
+mio = { version = "=1.2.6", default-features = false, features = ["os-ext", "os-poll"] }
 rusqlite = { version = "=0.39.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "=0.10.9"
+x11rb = { version = "=0.14.0", features = ["xfixes"] }
 
 [dev-dependencies]
 tempfile = "3.23"

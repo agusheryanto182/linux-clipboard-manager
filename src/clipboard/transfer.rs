@@ -93,12 +93,19 @@ pub enum TransferProgress {
     Complete(CaptureEvent),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextEncoding {
+    Utf8,
+    Latin1,
+}
+
 pub struct IncrReceiver {
     owner: u32,
     generation: u64,
     observed_at: i64,
     expected_type: u32,
     expected_bytes: usize,
+    encoding: TextEncoding,
     received: Vec<u8>,
     started_at: Instant,
     last_progress: Instant,
@@ -111,6 +118,26 @@ impl IncrReceiver {
         observed_at: i64,
         expected_type: u32,
         expected_bytes: u32,
+        started_at: Instant,
+    ) -> Result<Self, TransferError> {
+        Self::new_with_encoding(
+            owner,
+            generation,
+            observed_at,
+            expected_type,
+            expected_bytes,
+            TextEncoding::Utf8,
+            started_at,
+        )
+    }
+
+    pub fn new_with_encoding(
+        owner: u32,
+        generation: u64,
+        observed_at: i64,
+        expected_type: u32,
+        expected_bytes: u32,
+        encoding: TextEncoding,
         started_at: Instant,
     ) -> Result<Self, TransferError> {
         let expected_bytes = expected_bytes as usize;
@@ -126,6 +153,7 @@ impl IncrReceiver {
             observed_at,
             expected_type,
             expected_bytes,
+            encoding,
             received: Vec::with_capacity(expected_bytes),
             started_at,
             last_progress: started_at,
@@ -140,6 +168,18 @@ impl IncrReceiver {
             return Err(TransferError::IdleTimeout);
         }
         Ok(())
+    }
+
+    pub fn next_deadline(&self) -> Instant {
+        let hard_deadline = self
+            .started_at
+            .checked_add(TRANSFER_HARD_TIMEOUT)
+            .unwrap_or(self.started_at);
+        let idle_deadline = self
+            .last_progress
+            .checked_add(TRANSFER_IDLE_TIMEOUT)
+            .unwrap_or(self.last_progress);
+        hard_deadline.min(idle_deadline)
     }
 
     pub fn push_chunk(
@@ -166,8 +206,19 @@ impl IncrReceiver {
                     received: self.received.len(),
                 });
             }
-            let text = String::from_utf8(std::mem::take(&mut self.received))
-                .map_err(|_| TransferError::InvalidUtf8)?;
+            let bytes = std::mem::take(&mut self.received);
+            let text = match self.encoding {
+                TextEncoding::Utf8 => {
+                    String::from_utf8(bytes).map_err(|_| TransferError::InvalidUtf8)?
+                }
+                TextEncoding::Latin1 => bytes.into_iter().map(char::from).collect(),
+            };
+            if text.len() > MAX_TRANSFER_BYTES {
+                return Err(TransferError::TooLarge {
+                    announced: text.len(),
+                    max: MAX_TRANSFER_BYTES,
+                });
+            }
             return Ok(TransferProgress::Complete(CaptureEvent {
                 owner: self.owner,
                 observed_at: self.observed_at,
