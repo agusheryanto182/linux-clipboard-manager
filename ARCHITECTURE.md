@@ -34,10 +34,10 @@ The current GNOME binding for `<Super>v` and `<Super>m` is the notification tray
 
 - Daemon runtime socket: `$XDG_RUNTIME_DIR/clipboard/daemon.sock`; do not fall back to a world-accessible `/tmp` location when `XDG_RUNTIME_DIR` is absent.
 - Create/validate a user-owned `0700` runtime subdirectory; set socket permissions to `0600`; use `umask 0077`. Reject symlink/non-socket/stale-path ambiguity rather than unlinking an active endpoint.
-- One request/response per connection; 4-byte big-endian frame length, JSON body, protocol version `1`, hard maximum frame `2 MiB` (a worst-case JSON-escaped 256 KiB text item plus metadata), and at most four concurrent clients. Bound query lengths, pages, and response counts separately. No clipboard text in logs.
-- Begin with `Ping` and `Status`; add typed commands compatibly. Reject zero/oversized frames, malformed JSON, unknown protocol versions, invalid enum values, and truncated reads with concise non-sensitive errors.
+- One request/response per connection; 4-byte big-endian frame length, JSON body, protocol version `1`, hard maximum frame `2 MiB` (a worst-case JSON-escaped 256 KiB text item plus metadata), at most four concurrent clients. The initial server handles one request at a time with a 2-second I/O timeout; X11/storage workers remain independent. Bound query lengths, pages, and response counts separately. No clipboard text in logs.
+- Begin with `Ping`, `Status`, and `Shutdown`; shutdown replies before closing the listener and removes only its original socket inode. Add typed commands compatibly. Reject zero/oversized frames, malformed JSON, unknown protocol versions, invalid enum values, and truncated reads with concise non-sensitive errors.
 - A live socket must not be unlinked on second-instance startup. Probe it and fail clearly; only remove a verified stale socket owned by this user. Graceful shutdown removes the owned endpoint; stale cleanup on next start is safe.
-- The systemd user unit is ordered after `graphical-session.target`, runs without root, uses the user journal, and is packaged but not enabled by development tasks without explicit user action.
+- The systemd user unit is ordered after `graphical-session.target`, runs without root, uses the user journal, and calls `clipboard daemon stop` through `ExecStop` for orderly shutdown. It is packaged but not enabled by development tasks without explicit user action.
 
 ## X11 clipboard backend
 

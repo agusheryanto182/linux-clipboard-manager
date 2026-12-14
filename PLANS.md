@@ -71,19 +71,19 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 
 ### Task 2: Headless daemon, secure local socket, and user service
 
-**Files:** Create `src/ipc/client.rs`, `src/ipc/server.rs`, `src/daemon.rs`, `src/bin/clipboard.rs`, `src/bin/clipboardd.rs`, `packaging/systemd/clipboardd.service`, and `tests/ipc_server.rs`; modify root manifest and `src/lib.rs`.
+**Files:** Create `src/ipc/client.rs`, `src/ipc/server.rs`, `src/daemon.rs`, `src/bin/clipboard.rs`, `src/bin/clipboardd.rs`, `packaging/systemd/clipboardd.service`, `tests/ipc_server.rs`, and `tests/daemon_lifecycle.rs`; modify root manifest and `src/lib.rs`.
 
 **Interfaces:**
 - Consumes Task 1 envelopes and framing.
-- Produces `pub fn runtime_socket_path() -> Result<PathBuf, RuntimePathError>`, `pub fn bind_daemon_socket(path: &Path) -> Result<UnixListener, SocketError>`, `pub fn request(path: &Path, request: RequestEnvelope) -> Result<ResponseEnvelope, ClientError>`, and a one-request/one-response server handler.
-- V1 daemon responds to `Ping` and `Status`; capture state is `Unavailable` until Task 5 initializes capture.
+- Produces `pub fn runtime_socket_path() -> Result<PathBuf, SocketError>`, `pub fn runtime_socket_path_from(runtime_dir: Option<&Path>) -> Result<PathBuf, SocketError>`, `pub fn ensure_runtime_directory(xdg_runtime_dir: &Path) -> Result<PathBuf, SocketError>`, `pub fn bind_daemon_socket(path: &Path) -> Result<UnixListener, SocketError>`, `pub fn request(path: &Path, request: RequestEnvelope) -> Result<ResponseEnvelope, ClientError>`, and `pub fn handle_client(stream: UnixStream, started_at: Instant) -> Result<ServerAction, ServerError>`.
+- V1 daemon responds to `Ping`, `Status`, and `Shutdown`; capture state is `Unavailable` until Task 5 initializes capture. `Shutdown` replies before closing the listener and removing only its own socket.
 
-- [ ] **Step 1: Write failing tests** `status_client_round_trips_with_daemon`, `socket_mode_is_0600`, `runtime_directory_mode_is_0700`, `active_socket_is_never_unlinked`, `stale_owned_socket_can_be_recovered`, and `missing_xdg_runtime_dir_returns_error`. Use a unique `tempfile` runtime directory and never the user’s real runtime socket.
-- [ ] **Step 2: Run `cargo test --test ipc_server`;** record the expected missing-interface failures.
-- [ ] **Step 3: Implement the synchronous bounded server/client and `clipboardd`/`clipboard status` commands.** Handle one connection at a time with a 2-second read/write timeout (the X11 and storage workers remain independent); reject symlink/non-socket paths; probe an existing socket before stale cleanup; remove only an owned stale socket; set restrictive permissions; do not log frame contents. Do not start/enable the service.
-- [ ] **Step 4: Add the user unit** ordered after `graphical-session.target`, running as the current user, using the system journal, and without enabling it. Keep GTK absent from the daemon target.
-- [ ] **Step 5: Run the six tests, then `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** verify mode bits and active-socket preservation.
-- [ ] **Step 6: Commit** with message `feat: add headless daemon and local IPC` plus Junie trailer.
+- [x] **Step 1: Write failing socket tests** `status_client_round_trips_with_daemon`, `socket_mode_is_0600`, `runtime_directory_mode_is_0700`, `active_socket_is_never_unlinked`, `stale_owned_socket_can_be_recovered`, `missing_xdg_runtime_dir_returns_error`, `symlinked_runtime_directory_is_rejected`, `insecure_runtime_directory_is_rejected`, and `non_socket_path_is_not_removed`. Use unique private `tempfile` runtime directories and never the user’s real runtime socket.
+- [x] **Step 2: Run `cargo test --test ipc_server`;** the tests failed on the missing client/server APIs before implementation.
+- [x] **Step 3: Implement the synchronous bounded server/client and `clipboardd`, `clipboard status`, and `clipboard daemon stop` commands.** Handle one connection at a time with a 2-second read/write timeout (the X11 and storage workers remain independent); reject symlink/non-socket paths; probe an existing socket before stale cleanup; remove only an owned stale socket; set restrictive permissions; do not log frame contents. Do not start/enable the service.
+- [x] **Step 4: Add the process-level `daemon_cli_status_single_instance_and_stale_restart` test and the user unit** ordered after `graphical-session.target`, running as the current user, using the system journal, with `ExecStop=/usr/bin/clipboard daemon stop`, and without enabling it. Keep GTK absent from the daemon target.
+- [x] **Step 5: Run the nine socket tests and one process-lifecycle test, then `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`;** verify mode bits, active-socket preservation, CLI status, single-instance rejection, graceful stop, and stale restart.
+- [x] **Step 6: Commit** with message `feat: add headless daemon and local IPC` plus Junie trailer.
 
 ### Task 3: Versioned SQLite history and exact deduplication
 

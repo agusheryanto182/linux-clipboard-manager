@@ -19,6 +19,7 @@ pub struct RequestEnvelope {
 pub enum Request {
     Ping,
     Status,
+    Shutdown,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
