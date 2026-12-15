@@ -33,6 +33,17 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --
 
 This verifies protocol interoperability between the probe's two clients only; common desktop applications and clipboard managers still require manual testing.
 
+## Phase 2 GTK toggle probe
+
+Build the `clipboard` GTK executable, then run the temporary window/daemon lifecycle probe on the active GNOME/X11 session:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --bin clipboard
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --example gtk_daemon_toggle_probe
+```
+
+It briefly opens and closes the popup while using temporary XDG directories and `_JUNIE_GUI_TEST_CLIPBOARD`; it does not read or modify the real clipboard or desktop shortcuts.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.

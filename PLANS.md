@@ -177,3 +177,66 @@ Only create a file when its task first needs it. Keep prototype files under `pro
 ## Phase 1 completion gate
 
 Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned/bounded local IPC is tested before GUI integration; X11 capture/restore/INCR/race/timeout behavior is covered with safe synthetic tests; history/search/pin/migration/persistence pass; count/storage enforcement remains active with optional cleaning disabled; and all applicable formatting, clippy, tests, and release build pass. No shortcut or persistent service is enabled by development tests.
+
+## Phase 2 plan: Native GTK4 popup
+
+**Goal:** Deliver the search-first GTK4 floating window on the verified GNOME/X11 target, using the existing daemon/IPC contract and without leaving the GUI process resident after the popup closes.
+
+**Architecture:** Keep `clipboardd` GTK-free. The `clipboard` executable gains a unique GTK `Application`; `clipboard toggle` activates the existing instance and toggles its popup. One bounded background worker handles IPC; all GTK widgets stay on the main thread.
+
+**Tech Stack:** GTK4/gtk4-rs `0.11.5`, feature `v4_8`, against GTK `4.8.3`; GLib main loop; existing clap/Unix IPC. No WebView, JavaScript, or new async runtime.
+
+**Spec:** `GOALS.md` Sections 5.3–5.5 and `ARCHITECTURE.md` Process boundaries; Phase 0 GUI evidence in `prototypes/phase0/README.md`.
+
+### Phase 2 Global Constraints
+
+- Use a native undecorated GTK4 window; the window manager/compositor decides placement. Do not bypass focus policy or change GNOME settings.
+- Catppuccin Mocha; compact search-first layout; pinned/recent groups; selected-row highlight; text preview, relative time, pin/delete actions, recording indicator, and shortcut hints.
+- Focus search on open; Down/Up select results, Enter restores then closes, Escape closes without restore. No automatic paste.
+- The daemon remains responsible for clipboard ownership after the GUI closes. GUI IPC is asynchronous from GTK and bounded; no clipboard text in logs.
+- Use synthetic entries/tests; never inspect/use the real clipboard. Do not register the GNOME shortcut or enable services during development.
+- GTK 4.8.3/gtk4-rs 0.11.5 `v4_8` are installed; WM active/focus behavior varied in Phase 0. Manually distinguish GTK child focus from WM activation.
+
+### Task 8: GTK application shell and floating popup
+
+**Files:** Create `src/gui/window.rs`, `src/gui/theme.css`, and `tests/gui_model.rs`; modify `Cargo.toml`, `src/gui/mod.rs`, and `src/bin/clipboard.rs`.
+
+**Interfaces:**
+- Produces `APPLICATION_ID = "io.github.agusheryanto182.LinuxClipboardManager"` and the `clipboard toggle` command, which runs the unique GTK application and toggles its window.
+- Produces `SelectionModel::replace(ids: &[i64])`, `selected_id() -> Option<i64>`, `move_up() -> Option<i64>`, and `move_down() -> Option<i64>`; no results select none, and movement stops at list boundaries without wrapping.
+- Produces a compact undecorated search-entry/scroll-list shell, Catppuccin Mocha CSS, and focuses the search entry after present. GTK initializes only for UI commands.
+
+- [x] **Step 1: Write failing tests** `toggle_subcommand_parses`, `empty_results_have_no_selection`, `refresh_selects_first_result`, `move_down_stops_at_last_result`, and `move_up_stops_at_first_result`.
+- [x] **Step 2: Run `cargo test --locked --bin clipboard --test gui_model`;** the tests first failed on the missing toggle/model APIs.
+- [x] **Step 3: Implement only the GTK app shell, toggle activation, selection model, and CSS.** Configure gtk4-rs as optional feature `gui` with `v4_8`; keep GTK references out of `clipboardd` and verify its release link set.
+- [x] **Step 4: Run the manual `gtk_daemon_toggle_probe` on GNOME/X11;** confirm a visible popup, search child focus, second invocation closes it, and closing the popup does not stop the synthetic `clipboardd`. Do not register a global shortcut.
+- [x] **Step 5: Run all Rust quality gates and commit** with message `feat: add GTK clipboard popup shell` plus Junie trailer.
+
+### Task 9: Bounded asynchronous history/search model
+
+**Files:** Create `src/gui/worker.rs`, `src/gui/results.rs`, and `tests/gui_worker.rs`; modify `src/gui/window.rs`.
+
+**Interfaces:**
+- Produces `UiQuery { generation: u64, query: String, offset: u32, limit: u16 }`, `UiResult { generation: u64, entries: Vec<EntrySummary> }`, and a single-worker `GuiWorker::{submit_query, try_take_result, shutdown}`.
+- Coalesce pending search to the newest query with a bounded latest-query mailbox and a single bounded result slot. GTK submits work without blocking and ignores stale generations.
+- Empty search uses paged `Request::Page`; nonempty search uses `Request::Search`. Request full text only for the selected entry.
+
+- [ ] **Step 1: Write failing tests** `latest_query_replaces_pending_query`, `stale_generation_is_not_rendered`, `empty_query_requests_page`, `nonempty_query_requests_search`, and `page_request_is_bounded` using an isolated Unix socket/daemon fixture and synthetic `EntrySummary` values.
+- [ ] **Step 2: Run `cargo test --locked --test gui_worker`;** verify the worker/model tests fail before implementation.
+- [ ] **Step 3: Implement one background IPC worker, bounded latest-query/result slots, generation checks, pinned/recent grouping, and relative-time formatting.** Pump completed results onto the GTK main loop at a 25 ms cadence only while the popup is open; do not block GTK on socket I/O.
+- [ ] **Step 4: Run focused worker tests and verify a synthetic 10,000-entry database search remains paged and completes within the 50 ms target on this host where practical.**
+- [ ] **Step 5: Run Rust gates and commit** with message `feat: add asynchronous clipboard history search` plus Junie trailer.
+
+### Task 10: Keyboard actions, previews, and privacy controls
+
+**Files:** Modify `src/gui/{window.rs,results.rs}`; extend `tests/gui_model.rs`.
+
+**Interfaces:**
+- Consumes Task 8 `SelectionModel` and Task 9 `GuiWorker`.
+- Produces pin/delete row actions, confirmed delete, selected-item full-text preview, keyboard Enter→`Request::Restore`, Escape→close, and status/pause/resume controls accessible while recording is paused.
+
+- [ ] **Step 1: Write failing tests** `enter_requests_restore_for_selected_id`, `escape_closes_without_restore`, `pin_action_updates_selected_id`, `delete_requires_confirmation`, and `pause_control_remains_available_when_paused`.
+- [ ] **Step 2: Run the focused UI model tests** and confirm the missing action behavior.
+- [ ] **Step 3: Implement row interaction, full preview fetched by ID, keyboard controller, recording indicator, pause/resume action, and a compact shortcut/settings-access popover.** Keep detailed settings editing for Phase 3.
+- [ ] **Step 4: Manually verify keyboard flow and focus restoration on GNOME/X11 with synthetic history, including long Unicode/multiline preview and delete confirmation; never use real clipboard contents as fixtures.**
+- [ ] **Step 5: Run the full Rust quality gates, record opening/search measurements, and commit** with message `feat: add keyboard clipboard history actions` plus Junie trailer.

@@ -7,6 +7,9 @@ use linux_clipboard_manager::ipc::protocol::{
 };
 use linux_clipboard_manager::ipc::server::runtime_socket_path;
 
+#[path = "../gui/window.rs"]
+mod window;
+
 #[derive(Debug, Parser)]
 #[command(name = "clipboard", version, about = "Local text clipboard history")]
 struct Cli {
@@ -17,6 +20,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Status,
+    Toggle,
     Show {
         #[arg(long, default_value_t = 0)]
         offset: u32,
@@ -60,6 +64,7 @@ enum DaemonCommand {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Toggle => window::run_gui_toggle()?,
         Command::Status => match request_daemon(Request::Status)? {
             Response::Status(status) => println!(
                 "clipboardd {}: {:?}, uptime {}s",
@@ -180,5 +185,18 @@ fn main() -> ExitCode {
             eprintln!("clipboard: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn toggle_subcommand_parses() {
+        let cli = Cli::try_parse_from(["clipboard", "toggle"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Toggle));
     }
 }
