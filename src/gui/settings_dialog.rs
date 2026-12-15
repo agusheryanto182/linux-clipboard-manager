@@ -9,6 +9,7 @@ pub struct SettingsDialog {
     pub window: gtk4::ApplicationWindow,
     pub save_button: gtk4::Button,
     pub restore_button: gtk4::Button,
+    pub delete_all_button: gtk4::Button,
     shortcut: gtk4::Entry,
     automatic_startup: gtk4::CheckButton,
     recording_enabled: gtk4::CheckButton,
@@ -114,12 +115,15 @@ impl SettingsDialog {
         content.append(&save_button);
         let restore_button = gtk4::Button::with_label("List or restore backups…");
         content.append(&restore_button);
+        let delete_all_button = gtk4::Button::with_label("Delete all history and backups…");
+        content.append(&delete_all_button);
         window.set_child(Some(&content));
 
         Self {
             window,
             save_button,
             restore_button,
+            delete_all_button,
             shortcut,
             automatic_startup,
             recording_enabled,
@@ -215,6 +219,78 @@ pub struct BackupRestoreDialog {
     passphrase: gtk4::PasswordEntry,
     confirm: gtk4::CheckButton,
     status: gtk4::Label,
+}
+
+pub struct DeleteAllDataDialog {
+    pub window: gtk4::ApplicationWindow,
+    pub delete_button: gtk4::Button,
+    confirm: gtk4::CheckButton,
+    status: gtk4::Label,
+}
+
+impl DeleteAllDataDialog {
+    pub fn new(application: &gtk4::Application, parent: &gtk4::ApplicationWindow) -> Self {
+        let window = gtk4::ApplicationWindow::builder()
+            .application(application)
+            .transient_for(parent)
+            .modal(true)
+            .title("Delete Clipboard Data")
+            .default_width(420)
+            .default_height(220)
+            .resizable(false)
+            .build();
+        window.add_css_class("clipboard-window");
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.set_margin_top(16);
+        content.set_margin_bottom(16);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+        content.append(&gtk4::Label::new(Some(
+            "This permanently removes all history entries and application-owned backups. It does not guarantee forensic erasure from SSDs or filesystems.",
+        )));
+        let confirm =
+            gtk4::CheckButton::with_label("I understand this deletes history and backups");
+        content.append(&confirm);
+        let status = gtk4::Label::new(Some("Confirmation is required."));
+        status.set_xalign(0.0);
+        content.append(&status);
+        let delete_button = gtk4::Button::with_label("Delete all data");
+        delete_button.set_sensitive(false);
+        delete_button.add_css_class("recording-control");
+        content.append(&delete_button);
+        window.set_child(Some(&content));
+
+        let delete_weak = delete_button.downgrade();
+        confirm.connect_toggled(move |confirm| {
+            if let Some(button) = delete_weak.upgrade() {
+                button.set_sensitive(confirm.is_active());
+            }
+        });
+
+        Self {
+            window,
+            delete_button,
+            confirm,
+            status,
+        }
+    }
+
+    pub fn confirmed(&self) -> bool {
+        self.confirm.is_active()
+    }
+
+    pub fn clear_confirmation(&self) {
+        self.confirm.set_active(false);
+    }
+
+    pub fn set_status(&self, message: &str) {
+        self.status.set_text(message);
+    }
+
+    pub fn set_delete_enabled(&self, enabled: bool) {
+        self.delete_button
+            .set_sensitive(enabled && self.confirmed());
+    }
 }
 
 impl BackupRestoreDialog {

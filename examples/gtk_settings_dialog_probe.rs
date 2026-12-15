@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         dialog.load(&AppSettings::default());
         dialog.set_status("Synthetic settings preview; saving is disabled.");
         dialog.set_save_enabled(false);
+        dialog.delete_all_button.set_sensitive(false);
         dialog.restore_button.set_sensitive(false);
         assert_eq!(dialog.to_settings().unwrap(), AppSettings::default());
         dialog.window.present();
@@ -39,6 +40,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         restore.clear_passphrase();
         restore.set_restore_enabled(false);
         restore.window.present();
+
+        let delete = settings_dialog::DeleteAllDataDialog::new(application, &dialog.window);
+        delete.set_status("Synthetic deletion preview; no data will be removed.");
+        assert!(!delete.confirmed());
+        delete.clear_confirmation();
+        delete.set_delete_enabled(false);
+        delete.window.set_visible(false);
 
         let application = application.clone();
         gtk4::glib::timeout_add_local_once(Duration::from_secs(8), move || {

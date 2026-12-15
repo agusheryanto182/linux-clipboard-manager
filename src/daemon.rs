@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use age::secrecy::SecretString;
 
+use crate::backup::portable::{PortableError, PortableHistory};
 use crate::backup::{BackupCredentials, BackupManager, BackupWorker};
 use crate::clipboard::x11::ClipboardBackend;
 use crate::clipboard::x11::{ClipboardCommand, ClipboardControl};
@@ -198,6 +199,13 @@ impl DaemonService {
                 },
                 None => Response::Error(ErrorCode::TemporarilyUnavailable),
             },
+            Request::ExportPortable { path, confirmed } => self.export_portable(path, confirmed),
+            Request::ImportPortable { path } => self.import_portable(path),
+            Request::ClearUnpinned => match self.history.clear_unpinned() {
+                Ok(removed) => Response::HistoryCleared { removed },
+                Err(error) => Response::Error(map_history_error(error)),
+            },
+            Request::ClearAllData { confirmed } => self.clear_all_data(confirmed),
             Request::Shutdown => Response::Error(ErrorCode::InvalidRequest),
         };
         Ok(response)
@@ -296,6 +304,113 @@ impl DaemonService {
             .clone()
     }
 
+    fn export_portable(&self, path: String, confirmed: bool) -> Response {
+        if !confirmed || path.len() > 4096 {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        let exported_at = current_time_millis();
+        let portable = match self.history.export_portable_history(exported_at) {
+            Ok(portable) => portable,
+            Err(error) => return Response::Error(map_history_error(error)),
+        };
+        match portable.write_export(&path, true) {
+            Ok(bytes) => Response::PortableExported { bytes },
+            Err(error) => Response::Error(map_portable_error(error)),
+        }
+    }
+
+    fn import_portable(&self, path: String) -> Response {
+        if path.len() > 4096 {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        let portable = match PortableHistory::read_import(&path) {
+            Ok(portable) => portable,
+            Err(error) => return Response::Error(map_portable_error(error)),
+        };
+        match self.history.import_portable_history(portable) {
+            Ok(report) => Response::PortableImported(report),
+            Err(error) => Response::Error(map_history_error(error)),
+        }
+    }
+
+    fn clear_all_data(&self, confirmed: bool) -> Response {
+        if !confirmed {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        let Some(backups) = self.backup_worker.as_ref() else {
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        };
+        if backups.is_busy() {
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        }
+        let backup_count_before = match backups.list_backups() {
+            Ok(backups) => backups.len().min(u32::MAX as usize) as u32,
+            Err(_) => return Response::Error(ErrorCode::BackupFailed),
+        };
+        let settings = self.current_settings();
+        let was_recording = self.recording.load(Ordering::Acquire);
+        if was_recording
+            && self
+                .clipboard
+                .pause_and_wait(std::time::Duration::from_secs(3))
+                .is_err()
+        {
+            let resumed = self
+                .clipboard
+                .resume_and_wait(std::time::Duration::from_secs(3))
+                .is_ok();
+            self.recording
+                .store(was_recording && resumed, Ordering::Release);
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        }
+        self.recording.store(false, Ordering::Release);
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.set_enabled(false);
+        }
+        let history_removed = match self.history.clear_all() {
+            Ok(removed) => removed,
+            Err(error) => {
+                self.resume_after_clear(was_recording, settings.automatic_cleaning);
+                return Response::Error(map_history_error(error));
+            }
+        };
+        let deletion = backups.delete_all_backups();
+        let backups_removed = deletion.as_ref().map_or(0, |report| report.removed);
+        let backups_remaining = backups
+            .list_backups()
+            .map(|backups| backups.len().min(u32::MAX as usize) as u32)
+            .unwrap_or_else(|_| backup_count_before.saturating_sub(backups_removed));
+        self.resume_after_clear(was_recording, settings.automatic_cleaning);
+        Response::DataDeleted {
+            history_removed,
+            backups_removed,
+            backups_remaining,
+            recording_paused: was_recording && !self.recording.load(Ordering::Acquire),
+        }
+    }
+
+    fn resume_after_clear(&self, was_recording: bool, automatic_cleaning: bool) {
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.set_enabled(automatic_cleaning);
+        }
+        if was_recording
+            && self
+                .clipboard
+                .resume_and_wait(std::time::Duration::from_secs(3))
+                .is_ok()
+        {
+            self.recording.store(true, Ordering::Release);
+        }
+    }
+
     fn start_backup(&self, passphrase: Option<crate::ipc::protocol::IpcSecret>) -> Response {
         let Some(backup_worker) = &self.backup_worker else {
             return Response::Error(ErrorCode::TemporarilyUnavailable);
@@ -328,6 +443,12 @@ impl DaemonService {
                 .pause_and_wait(std::time::Duration::from_secs(3))
                 .is_err()
         {
+            let resumed = self
+                .clipboard
+                .resume_and_wait(std::time::Duration::from_secs(3))
+                .is_ok();
+            self.recording
+                .store(was_recording && resumed, Ordering::Release);
             return Response::Error(ErrorCode::TemporarilyUnavailable);
         }
         self.recording.store(false, Ordering::Release);
@@ -377,6 +498,7 @@ fn map_history_error(error: HistoryClientError) -> ErrorCode {
             HistoryError::EntryTooLarge { .. }
             | HistoryError::EmptyText
             | HistoryError::InvalidSnapshot
+            | HistoryError::InvalidPortableData
             | HistoryError::InvalidLimits
             | HistoryError::SearchQueryTooLarge { .. }
             | HistoryError::ResultLimitExceeded { .. } => ErrorCode::InvalidRequest,
@@ -388,6 +510,26 @@ fn map_history_error(error: HistoryClientError) -> ErrorCode {
             | HistoryError::UnsupportedSchema(_) => ErrorCode::TemporarilyUnavailable,
         },
     }
+}
+
+fn map_portable_error(error: PortableError) -> ErrorCode {
+    match error {
+        PortableError::Io(_) => ErrorCode::TemporarilyUnavailable,
+        PortableError::TooLarge { .. } => ErrorCode::CapacityBlocked,
+        PortableError::ConfirmationRequired | PortableError::Invalid => ErrorCode::InvalidRequest,
+        PortableError::UnsupportedVersion(_) => ErrorCode::UnsupportedVersion,
+        PortableError::Json(_) | PortableError::TargetExists(_) | PortableError::UnsafeFile(_) => {
+            ErrorCode::InvalidRequest
+        }
+    }
+}
+
+fn current_time_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
 }
 
 pub fn run() -> Result<(), Box<dyn Error + Send + Sync>> {

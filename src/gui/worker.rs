@@ -56,6 +56,7 @@ pub enum UiAction {
     BackupStatus {
         job_id: u64,
     },
+    DeleteAllData,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,6 +73,12 @@ pub enum UiActionResponse {
     BackupStatus {
         job_id: u64,
         status: BackupJobStatus,
+    },
+    DataDeleted {
+        history_removed: u64,
+        backups_removed: u32,
+        backups_remaining: u32,
+        recording_paused: bool,
     },
 }
 
@@ -442,10 +449,25 @@ fn execute_action(socket_path: &Path, action: &UiAction) -> Result<UiActionRespo
         Response::BackupStatus { job_id, status } => {
             Ok(UiActionResponse::BackupStatus { job_id, status })
         }
+        Response::DataDeleted {
+            history_removed,
+            backups_removed,
+            backups_remaining,
+            recording_paused,
+        } => Ok(UiActionResponse::DataDeleted {
+            history_removed,
+            backups_removed,
+            backups_remaining,
+            recording_paused,
+        }),
         Response::Error(code) => Err(format!("clipboard daemon error: {code:?}")),
-        Response::Entries(_) | Response::Maintenance(_) | Response::Storage(_) | Response::Pong => {
-            Err("unexpected clipboard daemon action response".to_owned())
-        }
+        Response::Entries(_)
+        | Response::Maintenance(_)
+        | Response::Storage(_)
+        | Response::PortableExported { .. }
+        | Response::PortableImported(_)
+        | Response::HistoryCleared { .. }
+        | Response::Pong => Err("unexpected clipboard daemon action response".to_owned()),
     }
 }
 
@@ -475,5 +497,6 @@ fn request_for_action(action: &UiAction) -> Request {
             confirmed: true,
         },
         UiAction::BackupStatus { job_id } => Request::BackupStatus { job_id: *job_id },
+        UiAction::DeleteAllData => Request::ClearAllData { confirmed: true },
     }
 }

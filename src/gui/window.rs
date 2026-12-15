@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gtk4::prelude::*;
 
-use crate::settings_dialog::{BackupRestoreDialog, SettingsDialog};
+use crate::settings_dialog::{BackupRestoreDialog, DeleteAllDataDialog, SettingsDialog};
 use linux_clipboard_manager::backup::BackupJobStatus;
 use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::gui::model::{KeyInput, PopupAction, PopupController};
@@ -88,6 +88,7 @@ struct PopupWindow {
     worker: Option<GuiWorker>,
     settings_dialog: Option<SettingsDialog>,
     backup_restore_dialog: Option<BackupRestoreDialog>,
+    delete_all_dialog: Option<DeleteAllDataDialog>,
     active_restore_job: Option<u64>,
     pending_actions: HashMap<u64, UiActionTicket>,
     last_query: String,
@@ -236,6 +237,10 @@ impl PopupWindow {
                     dialog.set_status(&error);
                     dialog.set_restore_enabled(true);
                 }
+                if let Some(dialog) = self.delete_all_dialog.as_ref() {
+                    dialog.set_status(&error);
+                    dialog.set_delete_enabled(true);
+                }
                 return false;
             }
         };
@@ -341,6 +346,31 @@ impl PopupWindow {
                     self.status.set_text("Unexpected restore job result");
                 }
             },
+            (
+                UiAction::DeleteAllData,
+                UiActionResponse::DataDeleted {
+                    history_removed,
+                    backups_removed,
+                    backups_remaining,
+                    recording_paused,
+                },
+            ) => {
+                let message = format!(
+                    "Deleted {history_removed} history entries and {backups_removed} backups; {backups_remaining} remain."
+                );
+                self.status.set_text(&message);
+                if let Some(dialog) = self.delete_all_dialog.as_ref() {
+                    dialog.set_status(&message);
+                    dialog.clear_confirmation();
+                }
+                if recording_paused {
+                    self.controller.set_recording(false);
+                    self.update_recording_controls("Recording remains paused");
+                } else {
+                    self.submit_action(UiAction::Status);
+                }
+                self.submit_query(String::new());
+            }
             _ => self.status.set_text("Unexpected daemon response"),
         }
         false
@@ -431,6 +461,15 @@ impl PopupWindow {
                 popup.open_backup_restore();
             }
         });
+        let delete_all_button = dialog.delete_all_button.clone();
+        let delete_state = self.active_window.clone();
+        delete_all_button.connect_clicked(move |_| {
+            if let Some(state) = delete_state.upgrade()
+                && let Some(popup) = state.borrow_mut().as_mut()
+            {
+                popup.open_delete_all();
+            }
+        });
         let close_state = self.active_window.clone();
         dialog.window.connect_close_request(move |_| {
             if let Some(state) = close_state.upgrade()
@@ -503,6 +542,56 @@ impl PopupWindow {
         dialog.window.present();
         self.backup_restore_dialog = Some(dialog);
         self.submit_action(UiAction::ListBackups);
+    }
+
+    fn open_delete_all(&mut self) {
+        if let Some(dialog) = self.delete_all_dialog.as_ref() {
+            dialog.window.present();
+            return;
+        }
+        let parent = self
+            .settings_dialog
+            .as_ref()
+            .map(|dialog| dialog.window.clone())
+            .unwrap_or_else(|| self.window.clone());
+        let dialog = DeleteAllDataDialog::new(&self.application, &parent);
+        let delete_button = dialog.delete_button.clone();
+        let delete_state = self.active_window.clone();
+        delete_button.connect_clicked(move |_| {
+            let Some(state) = delete_state.upgrade() else {
+                return;
+            };
+            let mut active = state.borrow_mut();
+            let Some(popup) = active.as_mut() else {
+                return;
+            };
+            let confirmed = popup
+                .delete_all_dialog
+                .as_ref()
+                .is_some_and(DeleteAllDataDialog::confirmed);
+            if !confirmed {
+                if let Some(dialog) = popup.delete_all_dialog.as_ref() {
+                    dialog.set_status("Explicit confirmation is required.");
+                }
+                return;
+            }
+            if let Some(dialog) = popup.delete_all_dialog.as_ref() {
+                dialog.set_status("Deleting history and app-owned backups…");
+                dialog.set_delete_enabled(false);
+            }
+            popup.submit_action(UiAction::DeleteAllData);
+        });
+        let close_state = self.active_window.clone();
+        dialog.window.connect_close_request(move |_| {
+            if let Some(state) = close_state.upgrade()
+                && let Some(popup) = state.borrow_mut().as_mut()
+            {
+                drop(popup.delete_all_dialog.take());
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        dialog.window.present();
+        self.delete_all_dialog = Some(dialog);
     }
 
     fn schedule_restore_status_poll(&self, job_id: u64) {
@@ -897,6 +986,7 @@ fn build_window(
         worker,
         settings_dialog: None,
         backup_restore_dialog: None,
+        delete_all_dialog: None,
         active_restore_job: None,
         pending_actions: HashMap::new(),
         last_query: String::new(),

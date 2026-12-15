@@ -333,3 +333,75 @@ fn restore_job_pauses_and_resumes_after_complete() {
     ));
     service.shutdown();
 }
+
+#[test]
+fn portable_export_requires_confirmation_and_import_deduplicates() {
+    let mut service = BackupService::start();
+    let export_path = service.data_home.path().join("portable-history.json");
+    let export_path = export_path.to_string_lossy().into_owned();
+
+    assert_eq!(
+        service.request(Request::ExportPortable {
+            path: export_path.clone(),
+            confirmed: false,
+        }),
+        Response::Error(linux_clipboard_manager::ipc::protocol::ErrorCode::InvalidRequest)
+    );
+    assert!(!std::path::Path::new(&export_path).exists());
+
+    assert!(matches!(
+        service.request(Request::ExportPortable {
+            path: export_path.clone(),
+            confirmed: true,
+        }),
+        Response::PortableExported { bytes } if bytes > 0
+    ));
+    let exported = std::fs::read(&export_path).unwrap();
+    assert!(
+        exported
+            .windows(SENTINEL.len())
+            .any(|window| window == SENTINEL.as_bytes())
+    );
+    assert!(matches!(
+        service.request(Request::ImportPortable { path: export_path }),
+        Response::PortableImported(report) if report.inserted == 0 && report.duplicates == 1
+    ));
+    assert_eq!(service.history.page(0, 10).unwrap().len(), 1);
+    service.shutdown();
+}
+
+#[test]
+fn delete_all_requires_confirmation_and_removes_only_history_and_backups() {
+    let mut service = BackupService::start();
+    let passphrase = "synthetic passphrase for clear all";
+    let create_job = match service.request(Request::CreateBackup {
+        passphrase: Some(IpcSecret::new(passphrase.to_owned())),
+    }) {
+        Response::BackupStarted { job_id } => job_id,
+        response => panic!("unexpected backup response: {response:?}"),
+    };
+    assert!(matches!(
+        wait_for_job(&service, create_job),
+        BackupJobStatus::BackupCreated(_)
+    ));
+    assert_eq!(
+        service.request(Request::ClearAllData { confirmed: false }),
+        Response::Error(linux_clipboard_manager::ipc::protocol::ErrorCode::InvalidRequest)
+    );
+    assert_eq!(service.history.page(0, 10).unwrap().len(), 1);
+    let backup_manager = BackupManager::new(service.backup_directory.path().to_path_buf());
+    assert_eq!(backup_manager.list_backups().unwrap().len(), 1);
+
+    assert!(matches!(
+        service.request(Request::ClearAllData { confirmed: true }),
+        Response::DataDeleted {
+            history_removed: 1,
+            backups_removed: 1,
+            backups_remaining: 0,
+            recording_paused: false,
+        }
+    ));
+    assert!(service.history.page(0, 10).unwrap().is_empty());
+    assert!(backup_manager.list_backups().unwrap().is_empty());
+    service.shutdown();
+}

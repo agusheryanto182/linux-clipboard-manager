@@ -43,6 +43,12 @@ pub struct RotationReport {
     pub budget_exceeded: bool,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BackupDeletionReport {
+    pub removed: u32,
+    pub failed: u32,
+}
+
 #[derive(Clone)]
 pub struct BackupManager {
     directory: PathBuf,
@@ -97,6 +103,19 @@ impl BackupManager {
         }
         backups.sort_by(|left, right| right.created_at.cmp(&left.created_at));
         Ok(backups)
+    }
+
+    pub fn delete_all_backups(&self) -> Result<BackupDeletionReport, BackupError> {
+        let backups = self.list_backups()?;
+        let mut report = BackupDeletionReport::default();
+        for backup in &backups {
+            if remove_owned_backup(&self.directory, backup).is_ok() {
+                report.removed += 1;
+            } else {
+                report.failed += 1;
+            }
+        }
+        Ok(report)
     }
 
     pub fn rotate_after_verified(

@@ -424,12 +424,12 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 **Files:** Create `src/backup/portable.rs` and `tests/backup_portable.rs`; modify IPC, daemon, CLI, GUI, and README.
 
 **Interfaces:**
-- Produce bounded JSON import/export preserving Unicode text, IDs/timestamps/pins where valid; import validates, deduplicates, and respects current limits.
-- Plaintext export requires explicit confirmation and a user-selected path; warn that clipboard contents are unencrypted. Never log/export automatically.
-- Provide one explicit confirmation to delete history and all application-owned backups; document that active deletion does not erase existing backup copies or guarantee forensic erasure.
+- Produce versioned `PortableHistory` JSON with stable IDs, Unicode text, timestamps, and pin state; cap files at 64 MiB/10,000 entries and individual text at the configured maximum. Import validates, deduplicates, and respects current limits.
+- Plaintext export requires `clipboard export --path PATH --yes`; warn explicitly that contents are unencrypted. Never log/export automatically. Import uses `clipboard import --path PATH` and rejects symlinks/non-regular files.
+- Produce `clipboard clear --all --yes` and typed IPC to delete history and only app-owned `backup-*.age` files after confirmation; never delete config or unrelated files. Explain logical deletion versus forensic erasure.
 
-- [ ] **Step 1: Write failing tests** `json_export_requires_confirmation`, `json_round_trip_preserves_unicode_metadata`, `import_deduplicates_and_honors_limits`, `malformed_or_oversized_json_rejected`, and `delete_history_and_backups_requires_confirmation`.
-- [ ] **Step 2: Run portable-data tests red** using synthetic text and private paths only.
-- [ ] **Step 3: Implement bounded JSON import/export and confirmed app-owned data deletion.** Do not touch unrelated files or promise SSD forensic erasure.
-- [ ] **Step 4: Verify warnings/output contain no clipboard data except explicit user-requested export;** run the manual recovery procedure on synthetic data.
-- [ ] **Step 5: Run full Rust quality gates and commit** with message `feat: add portable clipboard history controls` plus Junie trailer.
+- [x] **Step 1: Add synthetic tests** for JSON confirmation/round-trip/dedupe/limits/malformed data, file permissions, confirmed history+backup deletion, and unrelated-file preservation.
+- [x] **Step 2: Run portable-data tests red**; the initial target failed because the portable format/store APIs were absent. All fixtures use synthetic text and private paths.
+- [x] **Step 3: Implement bounded JSON import/export and confirmed app-owned data deletion.** Do not touch unrelated files or promise SSD forensic erasure.
+- [x] **Step 4: Verify warnings/output contain no clipboard data except explicit user-requested export;** test import/export and restore with synthetic content only.
+- [x] **Step 5: Run full Rust quality gates and commit** with message `feat: add portable clipboard history controls` plus Junie trailer.

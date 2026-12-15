@@ -1,11 +1,12 @@
 pub mod format;
 pub mod keys;
 pub mod manager;
+pub mod portable;
 pub mod restore;
 pub mod worker;
 pub mod writer;
 
-pub use manager::{BackupInfo, BackupManager, BackupReceipt, RotationReport};
+pub use manager::{BackupDeletionReport, BackupInfo, BackupManager, BackupReceipt, RotationReport};
 pub use restore::{BackupCredentials, RestoreReport};
 pub use worker::{BackupJobStatus, BackupWorker};
 

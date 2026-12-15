@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, and Phase 4 Tasks 15–19 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, encrypted history/config backup, verified rotation, and confirmed restore. JSON import/export, automatic backup, and Debian packaging remain unimplemented; no service or shortcut was enabled.
+- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, and Phase 4 Tasks 15–20 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, encrypted history/config backup, verified rotation/restore, bounded JSON import/export, and confirmed privacy deletion. Automatic backup and Debian packaging remain unimplemented; no service or shortcut was enabled.
 
 ## Phase 0 evidence
 
@@ -46,10 +46,11 @@
 | Phase 4 Task 17: Compressed authenticated backup creation | Complete; all tests, Clippy, release build, and dependency checks pass |
 | Phase 4 Task 18: Backup listing and verified rotation | Complete; all tests, Clippy, release build, and daemon link checks pass |
 | Phase 4 Task 19: Confirmed backup restore and recovery snapshot | Complete; all tests, Clippy, release build, and daemon link checks pass |
+| Phase 4 Task 20: Portable JSON and confirmed privacy deletion | Complete; all tests, Clippy, release build, and probe checks pass |
 
 ## Next actions
 
-1. Begin Phase 4 Task 20 with portable JSON and confirmed privacy deletion.
+1. Begin Phase 5 packaging, resource measurements, and dependency review.
 
 ## Phase 1 Task 1 verification
 
@@ -176,3 +177,10 @@
 - The GTK backup list/restore dialog is constructed with synthetic backup metadata and explicit confirmation; live click-through remains unverified because no safe key-injection tool is available.
 - Test-first red: restore tests initially failed because restore APIs were absent; transaction and credential failure paths now pass.
 - The full 208-test suite, formatting, Clippy, release build, `git diff --check`, and daemon/UI link checks pass. The dependency graph contains no Tokio runtime.
+
+## Phase 4 Task 20 verification
+
+- Seven portable-data tests and two daemon IPC tests pass for Unicode round-trip, import dedupe/limits, malformed/oversized input, `0600` export files, confirmation, and app-owned backup deletion.
+- Exported JSON content is printed only to the explicitly selected plaintext file; CLI/IPC output contains counts/metadata, not clipboard text. History/settings/backups use private temporary fixtures.
+- Test-first red: the initial portable target failed because `PortableHistory`/store APIs were absent; IPC tests were added after the service APIs existed.
+- The 222-test suite, formatting, Clippy, release build, and `ldd` checks pass; `clipboardd` remains GTK-free. The synthetic daemon and GTK popup/settings probes pass on this X11 host with private XDG paths.

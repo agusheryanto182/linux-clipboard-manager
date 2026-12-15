@@ -6,6 +6,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::backup::portable::{
+    MAX_PORTABLE_ENTRIES, MAX_PORTABLE_JSON_BYTES, PortableEntry, PortableError, PortableHistory,
+    PortableImportReport,
+};
 use crate::maintenance::cleaner::MaintenanceReport;
 use crate::maintenance::limits::{
     Limits, MAX_BACKUP_SNAPSHOT_BYTES, MAX_PAGE_SIZE, MAX_PREVIEW_BYTES, MAX_SEARCH_QUERY_BYTES,
@@ -154,6 +158,246 @@ impl HistoryStore {
             .connection
             .execute("DELETE FROM history_entries WHERE id = ?1", params![id])?;
         Ok(deleted != 0)
+    }
+
+    pub fn export_portable_json(&self, exported_at: i64) -> Result<Vec<u8>, HistoryError> {
+        let usage = self.storage_usage()?;
+        if usage.entry_count > MAX_PORTABLE_ENTRIES as u64 {
+            return Err(HistoryError::InvalidPortableData);
+        }
+        if usage.logical_text_bytes > MAX_PORTABLE_JSON_BYTES as u64 {
+            return Err(HistoryError::SnapshotTooLarge {
+                bytes: usage.logical_text_bytes,
+                max: MAX_PORTABLE_JSON_BYTES,
+            });
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT id, text, copied_at, pinned
+             FROM history_entries ORDER BY copy_order DESC, id DESC",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut entries = Vec::with_capacity(usage.entry_count as usize);
+        while let Some(row) = rows.next()? {
+            entries.push(PortableEntry {
+                original_id: row.get(0)?,
+                text: row.get(1)?,
+                copied_at: row.get(2)?,
+                pinned: row.get(3)?,
+            });
+        }
+        PortableHistory::from_entries(exported_at, entries)
+            .and_then(|history| history.to_json())
+            .map_err(map_portable_error)
+    }
+
+    pub fn export_portable_history(
+        &self,
+        exported_at: i64,
+    ) -> Result<PortableHistory, HistoryError> {
+        let json = self.export_portable_json(exported_at)?;
+        PortableHistory::from_json(&json).map_err(map_portable_error)
+    }
+
+    pub fn import_portable_history(
+        &mut self,
+        portable: &PortableHistory,
+    ) -> Result<PortableImportReport, HistoryError> {
+        portable.validate().map_err(map_portable_error)?;
+        for entry in &portable.entries {
+            if entry.text.len() > self.limits.max_entry_bytes {
+                return Err(HistoryError::EntryTooLarge {
+                    bytes: entry.text.len(),
+                    max: self.limits.max_entry_bytes,
+                });
+            }
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut report = PortableImportReport::default();
+        for entry in portable.entries.iter().rev() {
+            let digest = content_digest(&entry.text);
+            let duplicate = {
+                let mut statement = transaction.prepare(
+                    "SELECT id, text, copied_at, pinned
+                     FROM history_entries WHERE content_hash = ?1
+                     ORDER BY copy_order DESC, id DESC",
+                )?;
+                let mut rows = statement.query(params![digest.as_slice()])?;
+                let mut duplicate = None;
+                while let Some(row) = rows.next()? {
+                    let id: i64 = row.get(0)?;
+                    let text: String = row.get(1)?;
+                    if text == entry.text {
+                        duplicate = Some((id, row.get::<_, i64>(2)?, row.get::<_, bool>(3)?));
+                        break;
+                    }
+                }
+                duplicate
+            };
+            if let Some((id, copied_at, pinned)) = duplicate {
+                let merged_copied_at = copied_at.max(entry.copied_at);
+                let merged_pinned = pinned || entry.pinned;
+                if merged_copied_at != copied_at || merged_pinned != pinned {
+                    let copy_order = next_copy_order(&transaction)?;
+                    transaction.execute(
+                        "UPDATE history_entries
+                         SET copied_at = ?1, pinned = ?2, copy_order = ?3 WHERE id = ?4",
+                        params![merged_copied_at, merged_pinned, copy_order, id],
+                    )?;
+                }
+                report.duplicates += 1;
+                continue;
+            }
+            let additional_bytes =
+                i64::try_from(entry.text.len()).map_err(|_| HistoryError::InvalidLimits)?;
+            enforce_storage_limits(
+                &transaction,
+                1,
+                additional_bytes,
+                self.limits.max_entries,
+                self.limits.max_history_bytes,
+            )?;
+            let copy_order = next_copy_order(&transaction)?;
+            transaction.execute(
+                "INSERT INTO history_entries
+                 (text, content_hash, copied_at, pinned, copy_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    entry.text,
+                    digest.as_slice(),
+                    entry.copied_at,
+                    entry.pinned,
+                    copy_order
+                ],
+            )?;
+            report.inserted += 1;
+        }
+        transaction.commit()?;
+        Ok(report)
+    }
+
+    pub fn import_portable_json(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<PortableImportReport, HistoryError> {
+        let portable = PortableHistory::from_json(bytes).map_err(map_portable_error)?;
+        for entry in &portable.entries {
+            if entry.text.len() > self.limits.max_entry_bytes {
+                return Err(HistoryError::EntryTooLarge {
+                    bytes: entry.text.len(),
+                    max: self.limits.max_entry_bytes,
+                });
+            }
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut report = PortableImportReport::default();
+        for entry in portable.entries.iter().rev() {
+            let digest = content_digest(&entry.text);
+            let duplicate = {
+                let mut statement = transaction.prepare(
+                    "SELECT id, text, copied_at, pinned
+                     FROM history_entries WHERE content_hash = ?1
+                     ORDER BY copy_order DESC, id DESC",
+                )?;
+                let mut rows = statement.query(params![digest.as_slice()])?;
+                let mut duplicate = None;
+                while let Some(row) = rows.next()? {
+                    let id: i64 = row.get(0)?;
+                    let existing_text: String = row.get(1)?;
+                    if existing_text == entry.text {
+                        duplicate = Some((id, row.get::<_, i64>(2)?, row.get::<_, bool>(3)?));
+                        break;
+                    }
+                }
+                duplicate
+            };
+            if let Some((id, copied_at, pinned)) = duplicate {
+                let merged_copied_at = copied_at.max(entry.copied_at);
+                let merged_pinned = pinned || entry.pinned;
+                if merged_copied_at != copied_at || merged_pinned != pinned {
+                    let copy_order = next_copy_order(&transaction)?;
+                    transaction.execute(
+                        "UPDATE history_entries
+                         SET copied_at = ?1, pinned = ?2, copy_order = ?3
+                         WHERE id = ?4",
+                        params![merged_copied_at, merged_pinned, copy_order, id],
+                    )?;
+                }
+                report.duplicates += 1;
+                continue;
+            }
+            let additional_bytes =
+                i64::try_from(entry.text.len()).map_err(|_| HistoryError::InvalidLimits)?;
+            enforce_storage_limits(
+                &transaction,
+                1,
+                additional_bytes,
+                self.limits.max_entries,
+                self.limits.max_history_bytes,
+            )?;
+            let copy_order = next_copy_order(&transaction)?;
+            transaction.execute(
+                "INSERT INTO history_entries
+                 (text, content_hash, copied_at, pinned, copy_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    entry.text,
+                    digest.as_slice(),
+                    entry.copied_at,
+                    entry.pinned,
+                    copy_order
+                ],
+            )?;
+            report.inserted += 1;
+        }
+        transaction.commit()?;
+        Ok(report)
+    }
+
+    pub fn clear_all(&mut self) -> Result<u64, HistoryError> {
+        self.clear_by_pin_status(None)
+    }
+
+    pub fn clear_unpinned(&mut self) -> Result<u64, HistoryError> {
+        self.clear_by_pin_status(Some(false))
+    }
+
+    fn clear_by_pin_status(&mut self, pinned: Option<bool>) -> Result<u64, HistoryError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count: i64 = match pinned {
+            Some(pinned) => transaction.query_row(
+                "SELECT count(*) FROM history_entries WHERE pinned = ?1",
+                params![pinned],
+                |row| row.get(0),
+            )?,
+            None => transaction
+                .query_row("SELECT count(*) FROM history_entries", [], |row| row.get(0))?,
+        };
+        match pinned {
+            Some(pinned) => {
+                transaction.execute(
+                    "DELETE FROM history_entries WHERE pinned = ?1",
+                    params![pinned],
+                )?;
+            }
+            None => {
+                transaction.execute("DELETE FROM history_entries", [])?;
+            }
+        }
+        transaction.commit()?;
+        if count > 0 {
+            let _: (i64, i64, i64) =
+                self.connection
+                    .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+        }
+        Ok(count.max(0) as u64)
     }
 
     pub fn get_entry(&self, id: i64) -> Result<Option<Entry>, HistoryError> {
@@ -758,6 +1002,13 @@ fn validate_snapshot_entries(
         }
     }
     Ok(())
+}
+
+fn map_portable_error(error: PortableError) -> HistoryError {
+    match error {
+        PortableError::TooLarge { bytes, max } => HistoryError::SnapshotTooLarge { bytes, max },
+        _ => HistoryError::InvalidPortableData,
+    }
 }
 
 fn sidecar_path(database_path: &Path, suffix: &str) -> PathBuf {

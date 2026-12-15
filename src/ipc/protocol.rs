@@ -86,6 +86,17 @@ pub enum Request {
         confirmed: bool,
     },
     ListBackups,
+    ExportPortable {
+        path: String,
+        confirmed: bool,
+    },
+    ImportPortable {
+        path: String,
+    },
+    ClearUnpinned,
+    ClearAllData {
+        confirmed: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -120,6 +131,19 @@ pub enum Response {
         status: crate::backup::worker::BackupJobStatus,
     },
     Backups(Vec<crate::backup::BackupInfo>),
+    PortableExported {
+        bytes: u64,
+    },
+    PortableImported(crate::backup::portable::PortableImportReport),
+    HistoryCleared {
+        removed: u64,
+    },
+    DataDeleted {
+        history_removed: u64,
+        backups_removed: u32,
+        backups_remaining: u32,
+        recording_paused: bool,
+    },
     Error(ErrorCode),
 }
 

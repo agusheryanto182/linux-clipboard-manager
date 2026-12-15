@@ -3,6 +3,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::backup::portable::{PortableHistory, PortableImportReport};
 use crate::clipboard::transfer::{CaptureEvent, CaptureQueueError, CaptureSink};
 use crate::maintenance::cleaner::MaintenanceReport;
 use crate::maintenance::limits::Limits;
@@ -56,6 +57,20 @@ enum HistoryCommand {
     RestoreSnapshot {
         database: Vec<u8>,
         limits: Limits,
+        reply: SyncSender<Result<u64, HistoryError>>,
+    },
+    ExportPortable {
+        exported_at: i64,
+        reply: SyncSender<Result<PortableHistory, HistoryError>>,
+    },
+    ImportPortable {
+        portable: PortableHistory,
+        reply: SyncSender<Result<PortableImportReport, HistoryError>>,
+    },
+    ClearUnpinned {
+        reply: SyncSender<Result<u64, HistoryError>>,
+    },
+    ClearAll {
         reply: SyncSender<Result<u64, HistoryError>>,
     },
     Shutdown,
@@ -219,6 +234,37 @@ impl HistoryClient {
         )
     }
 
+    pub fn export_portable_history(
+        &self,
+        exported_at: i64,
+    ) -> Result<PortableHistory, HistoryClientError> {
+        self.request_with_timeout(
+            |reply| HistoryCommand::ExportPortable { exported_at, reply },
+            SNAPSHOT_TIMEOUT,
+        )
+    }
+
+    pub fn import_portable_history(
+        &self,
+        portable: PortableHistory,
+    ) -> Result<PortableImportReport, HistoryClientError> {
+        self.request_with_timeout(
+            |reply| HistoryCommand::ImportPortable { portable, reply },
+            SNAPSHOT_TIMEOUT,
+        )
+    }
+
+    pub fn clear_unpinned(&self) -> Result<u64, HistoryClientError> {
+        self.request_with_timeout(
+            |reply| HistoryCommand::ClearUnpinned { reply },
+            SNAPSHOT_TIMEOUT,
+        )
+    }
+
+    pub fn clear_all(&self) -> Result<u64, HistoryClientError> {
+        self.request_with_timeout(|reply| HistoryCommand::ClearAll { reply }, SNAPSHOT_TIMEOUT)
+    }
+
     pub fn last_maintenance_at(&self) -> Result<Option<i64>, HistoryClientError> {
         Ok(self.storage_usage()?.last_maintenance_at)
     }
@@ -317,6 +363,18 @@ fn worker_loop(mut store: HistoryStore, receiver: Receiver<HistoryCommand>) {
                 reply,
             } => {
                 let _ = reply.send(store.restore_snapshot(&database, limits));
+            }
+            HistoryCommand::ExportPortable { exported_at, reply } => {
+                let _ = reply.send(store.export_portable_history(exported_at));
+            }
+            HistoryCommand::ImportPortable { portable, reply } => {
+                let _ = reply.send(store.import_portable_history(&portable));
+            }
+            HistoryCommand::ClearUnpinned { reply } => {
+                let _ = reply.send(store.clear_unpinned());
+            }
+            HistoryCommand::ClearAll { reply } => {
+                let _ = reply.send(store.clear_all());
             }
             HistoryCommand::Shutdown => break,
         }

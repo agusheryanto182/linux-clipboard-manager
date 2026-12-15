@@ -74,6 +74,10 @@ The probe displays the settings panel and restore dialog briefly with synthetic 
 
 After the package is installed, `clipboard backup setup` explicitly creates an app-specific age identity in Secret Service, then `clipboard backup` writes an encrypted snapshot of history and TOML settings to the configured backup directory. `clipboard backup list` shows metadata only; verified new files rotate older app-owned backups according to the 3-file/150 MiB defaults while preserving the newest backup. If Secret Service is unavailable, `clipboard backup create --passphrase` prompts without echo and uses age scrypt; automatic backup remains disabled until secure recovery export is configured. Restore requires explicit confirmation with `clipboard restore backup-<timestamp>.age --yes` and can use `--passphrase`; it creates a recovery snapshot before replacing data. A GTK backup-list/restore dialog is implemented, but its live click-through still needs manual verification. Keyring setup was not exercised in tests.
 
+## Phase 4 portable history and privacy deletion
+
+`clipboard import PATH` validates bounded versioned JSON, deduplicates entries, and respects current limits. `clipboard export PATH --yes` writes plaintext JSON with mode `0600`; the CLI warns before writing, and the export contains sensitive clipboard text. `clipboard clear` removes unpinned history; `clipboard clear --all --yes` pauses recording and deletes history plus app-owned backups, but preserves configuration and unrelated files.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.

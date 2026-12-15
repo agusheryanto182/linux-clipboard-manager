@@ -17,7 +17,8 @@ use crate::ipc::protocol::ErrorCode;
 use crate::maintenance::scheduler::MaintenanceControl;
 
 use super::{
-    BackupCredentials, BackupError, BackupInfo, BackupManager, BackupReceipt, RestoreReport,
+    BackupCredentials, BackupDeletionReport, BackupError, BackupInfo, BackupManager, BackupReceipt,
+    RestoreReport,
 };
 
 const MAX_BACKUP_JOB_HISTORY: usize = 8;
@@ -189,6 +190,14 @@ impl BackupWorker {
 
     pub fn list_backups(&self) -> Result<Vec<BackupInfo>, BackupError> {
         self.manager.list_backups()
+    }
+
+    pub fn delete_all_backups(&self) -> Result<BackupDeletionReport, BackupError> {
+        self.manager.delete_all_backups()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.lock_state().active_job.is_some()
     }
 
     pub fn shutdown(&mut self) {

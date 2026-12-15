@@ -63,6 +63,20 @@ enum Command {
         dry_run: bool,
     },
     Storage,
+    Clear {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    Export {
+        path: PathBuf,
+        #[arg(long)]
+        yes: bool,
+    },
+    Import {
+        path: PathBuf,
+    },
     Restore {
         file_name: String,
         #[arg(long)]
@@ -167,6 +181,73 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
             _ => return Err("unexpected response to storage request".into()),
         },
+        Command::Clear { all: false, .. } => match request_daemon(Request::ClearUnpinned)? {
+            Response::HistoryCleared { removed } => {
+                println!("cleared {removed} unpinned entries; pinned entries remain");
+            }
+            Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+            _ => return Err("unexpected response to clear request".into()),
+        },
+        Command::Clear { all: true, yes } => {
+            if !yes {
+                return Err(
+                    "clearing all history and backups requires explicit --yes confirmation".into(),
+                );
+            }
+            match request_daemon(Request::ClearAllData { confirmed: true })? {
+                Response::DataDeleted {
+                    history_removed,
+                    backups_removed,
+                    backups_remaining,
+                    recording_paused,
+                } => {
+                    println!(
+                        "deleted {history_removed} history entries and {backups_removed} backups; {backups_remaining} backups remain"
+                    );
+                    if recording_paused {
+                        eprintln!(
+                            "recording remains paused because the desktop backend did not acknowledge resume"
+                        );
+                    }
+                }
+                Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+                _ => return Err("unexpected response to clear-all request".into()),
+            }
+        }
+        Command::Export { path, yes } => {
+            if !yes {
+                return Err(
+                    "plaintext clipboard export requires explicit --yes confirmation".into(),
+                );
+            }
+            eprintln!(
+                "WARNING: this JSON export is plaintext and may contain sensitive clipboard data."
+            );
+            let path = absolute_user_path(path)?;
+            match request_daemon(Request::ExportPortable {
+                path: path.to_string_lossy().into_owned(),
+                confirmed: true,
+            })? {
+                Response::PortableExported { bytes } => {
+                    println!("plaintext JSON export created: {} bytes", bytes);
+                }
+                Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+                _ => return Err("unexpected response to export request".into()),
+            }
+        }
+        Command::Import { path } => {
+            let path = absolute_user_path(path)?;
+            match request_daemon(Request::ImportPortable {
+                path: path.to_string_lossy().into_owned(),
+            })? {
+                Response::PortableImported(report) => println!(
+                    "imported {} entries; {} duplicates skipped",
+                    report.inserted, report.duplicates
+                ),
+                Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+                _ => return Err("unexpected response to import request".into()),
+            }
+        }
         Command::Restore {
             file_name,
             yes,
@@ -285,6 +366,17 @@ fn request_daemon(message: Request) -> Result<Response, Box<dyn std::error::Erro
         },
     )?;
     Ok(response.response)
+}
+
+fn absolute_user_path(path: PathBuf) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if path.as_os_str().len() > 4096 {
+        return Err("path exceeds maximum length".into());
+    }
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
 }
 
 fn create_backup(passphrase: Option<IpcSecret>) -> Result<(), Box<dyn std::error::Error>> {
@@ -560,5 +652,25 @@ mod tests {
                 passphrase: true
             } if file_name == "backup-123.age"
         ));
+    }
+
+    #[test]
+    fn clear_all_confirmation_flag_parses() {
+        let cli = Cli::try_parse_from(["clipboard", "clear", "--all", "--yes"]).unwrap();
+
+        assert!(matches!(
+            cli.command,
+            Command::Clear {
+                all: true,
+                yes: true
+            }
+        ));
+    }
+
+    #[test]
+    fn plaintext_export_confirmation_flag_parses() {
+        let cli = Cli::try_parse_from(["clipboard", "export", "history.json", "--yes"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Export { yes: true, .. }));
     }
 }

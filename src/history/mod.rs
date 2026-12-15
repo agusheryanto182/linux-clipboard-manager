@@ -42,6 +42,7 @@ pub enum HistoryError {
         max: usize,
     },
     InvalidSnapshot,
+    InvalidPortableData,
     RestoreSqlite {
         stage: &'static str,
         source: rusqlite::Error,
@@ -94,6 +95,7 @@ impl std::fmt::Display for HistoryError {
                 write!(formatter, "history snapshot size {bytes} exceeds maximum {max} bytes")
             }
             Self::InvalidSnapshot => formatter.write_str("history snapshot is invalid"),
+            Self::InvalidPortableData => formatter.write_str("portable history data is invalid"),
             Self::RestoreSqlite { stage, .. } => {
                 write!(formatter, "history restore failed during {stage}")
             }
