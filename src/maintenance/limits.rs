@@ -1,4 +1,5 @@
 use crate::history::MAX_ENTRY_BYTES;
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_MAX_ENTRIES: u32 = 10_000;
 pub const DEFAULT_MAX_HISTORY_BYTES: u64 = 50 * 1024 * 1024;
@@ -38,7 +39,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StorageUsage {
     pub entry_count: u64,
     pub logical_text_bytes: u64,

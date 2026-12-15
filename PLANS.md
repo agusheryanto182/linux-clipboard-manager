@@ -324,3 +324,70 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 14; the tests were first executed after the metadata/docs existed. `systemd-analyze verify` is expected to report missing `/usr/bin` package binaries until packaging.
 - [x] **Step 3: Add desktop metadata and manual setup instructions** without running `systemctl enable`, changing dconf, or installing the files into user/system directories.
 - [x] **Step 4: Run quality gates and commit** with message `docs: add manual GNOME desktop integration` plus Junie trailer. `systemd-analyze verify` still reports missing `/usr/bin` package binaries before installation; do not install/enable the unit in development.
+
+## Phase 4 plan: Maintenance and encrypted backup
+
+**Goal:** Add self-maintaining history and recoverable encrypted local backups while keeping mandatory capture quotas independent of scheduled cleaning.
+
+**Architecture:** Keep SQLite ownership in the existing history worker. Maintenance/backup runs on bounded daemon commands and one scheduler thread; no work may block X11 capture or GTK. Snapshot through SQLite's online backup API, then compress and age-encrypt to an app-owned partial file before verification and atomic publish.
+
+**Safety:** All tests/probes use synthetic data and private temp paths. Never read or modify the user's actual keyring, clipboard, or backups. Do not leave plaintext snapshots, key files, or passphrases on disk; do not enable automatic backup until a secure key source and recovery export are explicitly configured.
+
+### Task 15: Cleaning engine and storage reporting
+
+**Files:** Create `src/maintenance/cleaner.rs` and `tests/maintenance.rs`; modify `src/maintenance/mod.rs`, `src/history/{store.rs,worker.rs}`, `src/ipc/{protocol.rs,server.rs}`, `src/daemon.rs`, and `src/bin/clipboard.rs`.
+
+**Interfaces:**
+- Produces `MaintenanceReport { dry_run, expired_removed, limit_evicted, pinned_blocked, logical_before, logical_after, physical_before, physical_after, completed_at }` and `HistoryStore::clean(now_ms: i64, dry_run: bool) -> Result<MaintenanceReport, HistoryError>`.
+- Produces bounded IPC `Request::Clean { dry_run }` / `Request::Storage` with typed report/usage responses and CLI `clipboard clean [--dry-run]` / `clipboard storage`.
+- Remove expired unpinned entries first; simulate count/logical-quota eviction in dry-run; preserve pins and report pin-blocked capacity. Report SQLite/WAL/SHM bytes separately. Periodic cleaning must not disable per-capture quotas.
+
+- [x] **Step 1: Add synthetic tests** `clean_removes_expired_unpinned`, `dry_run_reports_but_does_not_delete`, `clean_evicts_oldest_unpinned_for_count_and_bytes`, `clean_reports_pinned_block`, `pinned_capacity_error_is_preserved_when_limits_cannot_be_met`, `storage_reports_logical_and_physical`, `clean_dry_run_and_storage_are_available_over_ipc`, and `maintenance_cli_reports_usage_without_content`.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 15; focused maintenance tests first ran after implementation. This is recorded rather than claimed as red/green.
+- [x] **Step 3: Implement transaction-safe cleaning/reporting and `clean`/`storage` IPC/CLI.** Do not VACUUM after every capture; use a passive WAL checkpoint and defer full reclamation policy to measurements.
+- [x] **Step 4: Run tests with temporary SQLite databases and synthetic rows, including dry-run and pinned cases;** record logical/physical measurements in the report.
+- [x] **Step 5: Run all Rust gates and commit** with message `feat: add history cleaning and storage reporting` plus Junie trailer.
+
+### Task 16: Nonblocking automatic maintenance scheduler
+
+**Files:** Create `src/maintenance/scheduler.rs` and `tests/maintenance_scheduler.rs`; modify `src/daemon.rs`, `src/history/worker.rs`, and settings IPC.
+
+**Interfaces:**
+- Produces one stoppable scheduler thread using a blocking timeout/channel (no busy wait), startup maintenance, daily catch-up after missed power-off intervals, last-maintenance reporting, and periodic cleaning only when `automatic_cleaning` is enabled.
+- Capture quotas remain in `HistoryStore::save_text` regardless of scheduler state. Manual clean remains available while automatic cleaning is off.
+
+- [ ] **Step 1: Write failing tests** `disabled_scheduler_keeps_capture_quotas`, `scheduled_clean_runs_after_interval`, `missed_schedule_catches_up_once`, `manual_clean_works_when_scheduler_disabled`, and `shutdown_stops_scheduler` with an injectable clock/timer.
+- [ ] **Step 2: Run scheduler tests red** before adding the thread.
+- [ ] **Step 3: Implement the bounded scheduler and clean IPC;** maintenance runs through the history worker and never holds the X11 event thread.
+- [ ] **Step 4: Verify startup/interval/catch-up with a fake clock and exercise the real user daemon only with temporary XDG directories and a private selection.**
+- [ ] **Step 5: Run Rust gates and commit** with message `feat: schedule background history maintenance` plus Junie trailer.
+
+### Task 17: Compressed authenticated backup creation and key setup
+
+**Files:** Create `src/backup/{mod.rs,format.rs,keys.rs,writer.rs}` and `tests/backup_creation.rs`; modify `Cargo.toml`, `Cargo.lock`, config settings, and documentation.
+
+**Interfaces:**
+- Revalidate pinned `age`/Zstandard APIs, MSRV, licenses, and streaming behavior from official documentation before adding dependencies.
+- Produces a versioned backup header containing schema/format versions, timestamps, and integrity metadata; obtain a consistent SQLite online backup, stream Zstandard compression into age authenticated encryption, and publish only after decrypt/decompress/integrity verification.
+- Automatic backup remains disabled without Secret Service access and a user-confirmed portable recovery identity export. Add secure settings/key setup UX; never store the private identity/passphrase in TOML or logs.
+
+- [ ] **Step 1: Write failing synthetic tests** for online snapshot consistency/WAL inclusion, compression, age authentication, wrong identity, corrupted output, interrupted write cleanup, restrictive modes, and automatic-backup-disabled-without-key.
+- [ ] **Step 2: Verify official `age` and Zstandard API documentation and dependency advisories;** test candidate codecs against synthetic in-memory SQLite data before wiring the worker.
+- [ ] **Step 3: Implement streaming snapshot→Zstandard→age, a private Secret Service key item and passphrase-protected recovery export/import;** do not access the user's existing keyring in tests.
+- [ ] **Step 4: Run release creation/decryption tests under temp directories;** demonstrate no plaintext temp file or key material remains after success/failure.
+- [ ] **Step 5: Run all Rust gates and commit** with message `feat: add encrypted local backups` plus Junie trailer.
+
+### Task 18: Rotation, restore, JSON import/export, and privacy deletion
+
+**Files:** Create `src/backup/{rotation.rs,restore.rs,portable.rs}` and `tests/backup_recovery.rs`; modify backup IPC/CLI/GUI and documentation.
+
+**Interfaces:**
+- Rotate only after a new backup is fully authenticated and verified; preserve the last valid backup. Catch up once after missed powered-off schedule when data changed.
+- Restore validates versions/schema/authentication, pauses writes, creates a recovery snapshot where possible, and swaps the database atomically; failure preserves existing history/config.
+- JSON import/export validates and bounds payloads, preserves Unicode/metadata, deduplicates, honors limits, and clearly confirms plaintext export. Destructive delete-history-and-backups requires explicit confirmation.
+
+- [ ] **Step 1: Write failing recovery tests** for valid restore, corrupted/incompatible backup, wrong credentials, interruption before/after publish, rotation preserving last valid backup, catch-up idempotence, malformed/oversized JSON, import dedupe/limits, and confirmed deletion.
+- [ ] **Step 2: Run failure-path tests red** using isolated temp databases/backups only.
+- [ ] **Step 3: Implement atomic restore/rotation/import/export and privacy deletion** with bounded memory/temp space; never claim forensic erasure or backup/disk-failure protection.
+- [ ] **Step 4: Run recovery tests, verify application data remains intact on every injected failure, and document manual recovery procedure.**
+- [ ] **Step 5: Run full Rust gates and commit** with message `feat: add backup recovery and portable history` plus Junie trailer.

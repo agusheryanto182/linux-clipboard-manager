@@ -64,6 +64,10 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 20s cargo run --locked --e
 
 The probe displays the panel briefly and verifies default-form round-trip validation; saving is disabled.
 
+## Phase 4 manual maintenance
+
+`clipboard clean`, `clipboard clean --dry-run`, and `clipboard storage` report/remove expired or over-limit unpinned entries without printing clipboard text. The mandatory per-capture history limits remain active; automatic scheduling and backup/restore are not yet implemented.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.

@@ -35,6 +35,8 @@ For UI search, `GuiWorker` uses one background thread, a `Mutex`/`Condvar` lates
 
 Settings live at `$XDG_CONFIG_HOME/clipboard/config.toml` (fallback `$HOME/.config/clipboard/config.toml`) in a `0700` app directory and `0600` file. Missing settings return defaults without creating a file; unknown/corrupt or unsafe files are rejected and preserved. Writes use a private same-directory temporary file, fsync, atomic rename, and directory fsync. Automatic startup defaults off and automatic backup stays off until secure key setup; the program does not write GNOME shortcut settings or enable services.
 
+Phase 4 Task 15 adds manual expiration/quota cleaning and `clipboard storage`. Dry-run performs only reads and reports projected logical bytes; live cleaning deletes expired unpinned entries, then oldest unpinned rows needed for count/byte limits. Pinned-only overage is reported without eviction. Logical text size and measured DB/WAL/SHM bytes are separate; a passive checkpoint occurs only after actual deletions. Periodic scheduling, full vacuum/reclamation policy, and backups remain future work.
+
 ## Phase 1 IPC contract and daemon lifecycle
 
 - Daemon runtime socket: `$XDG_RUNTIME_DIR/clipboard/daemon.sock`; do not fall back to a world-accessible `/tmp` location when `XDG_RUNTIME_DIR` is absent.

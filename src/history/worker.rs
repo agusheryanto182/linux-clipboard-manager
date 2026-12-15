@@ -1,9 +1,10 @@
 use std::io;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::clipboard::transfer::{CaptureEvent, CaptureQueueError, CaptureSink};
+use crate::maintenance::cleaner::MaintenanceReport;
 use crate::maintenance::limits::Limits;
 
 use super::{EntrySummary, HistoryError, HistoryStore};
@@ -39,6 +40,14 @@ enum HistoryCommand {
     UpdateLimits {
         limits: Limits,
         reply: SyncSender<Result<(), HistoryError>>,
+    },
+    Clean {
+        now_ms: i64,
+        dry_run: bool,
+        reply: SyncSender<Result<MaintenanceReport, HistoryError>>,
+    },
+    Storage {
+        reply: SyncSender<Result<super::StorageUsage, HistoryError>>,
     },
     Shutdown,
 }
@@ -165,6 +174,23 @@ impl HistoryClient {
         self.request(|reply| HistoryCommand::UpdateLimits { limits, reply })
     }
 
+    pub fn clean(&self, dry_run: bool) -> Result<MaintenanceReport, HistoryClientError> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        self.request(|reply| HistoryCommand::Clean {
+            now_ms,
+            dry_run,
+            reply,
+        })
+    }
+
+    pub fn storage_usage(&self) -> Result<super::StorageUsage, HistoryClientError> {
+        self.request(|reply| HistoryCommand::Storage { reply })
+    }
+
     pub fn shutdown(&self) -> Result<(), HistoryClientError> {
         self.sender
             .send(HistoryCommand::Shutdown)
@@ -231,6 +257,16 @@ fn worker_loop(mut store: HistoryStore, receiver: Receiver<HistoryCommand>) {
             }
             HistoryCommand::UpdateLimits { limits, reply } => {
                 let _ = reply.send(store.update_limits(limits));
+            }
+            HistoryCommand::Clean {
+                now_ms,
+                dry_run,
+                reply,
+            } => {
+                let _ = reply.send(store.clean(now_ms, dry_run));
+            }
+            HistoryCommand::Storage { reply } => {
+                let _ = reply.send(store.storage_usage());
             }
             HistoryCommand::Shutdown => break,
         }

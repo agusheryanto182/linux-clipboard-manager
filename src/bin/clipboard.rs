@@ -54,6 +54,11 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    Clean {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Storage,
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -119,6 +124,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             command_changed(Request::Delete { id }, id, "deleted")?;
         }
+        Command::Clean { dry_run } => match request_daemon(Request::Clean { dry_run })? {
+            Response::Maintenance(report) => print_maintenance_report(report),
+            Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+            _ => return Err("unexpected response to clean request".into()),
+        },
+        Command::Storage => match request_daemon(Request::Storage)? {
+            Response::Storage(usage) => println!(
+                "entries: {}\nlogical text bytes: {}\ndatabase bytes: {}\nWAL bytes: {}\nSHM bytes: {}",
+                usage.entry_count,
+                usage.logical_text_bytes,
+                usage.database_bytes,
+                usage.wal_bytes,
+                usage.shm_bytes
+            ),
+            Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+            _ => return Err("unexpected response to storage request".into()),
+        },
         Command::Config { command } => match command {
             ConfigCommand::Show => match request_daemon(Request::GetSettings)? {
                 Response::Settings(settings) => {
@@ -214,6 +236,26 @@ fn print_entries(entries: Vec<linux_clipboard_manager::history::EntrySummary>) {
             entry.id, entry.copied_at, pinned, entry.preview
         );
     }
+}
+
+fn print_maintenance_report(
+    report: linux_clipboard_manager::maintenance::cleaner::MaintenanceReport,
+) {
+    let action = if report.dry_run {
+        "would remove"
+    } else {
+        "removed"
+    };
+    println!(
+        "{action} {} expired and {} quota-evicted entries; logical bytes {} -> {}; physical bytes {} -> {}; pinned block: {}",
+        report.expired_removed,
+        report.limit_evicted,
+        report.logical_before,
+        report.logical_after,
+        report.physical_before.physical_bytes(),
+        report.physical_after.physical_bytes(),
+        report.pinned_blocked
+    );
 }
 
 fn set_config_value(

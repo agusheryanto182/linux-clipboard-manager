@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::maintenance::cleaner::MaintenanceReport;
 use crate::maintenance::limits::{
     Limits, MAX_PAGE_SIZE, MAX_PREVIEW_BYTES, MAX_SEARCH_QUERY_BYTES, StorageUsage,
 };
@@ -17,6 +18,7 @@ use super::migrations;
 use super::model::{Entry, EntrySummary, SaveOutcome};
 
 const DATABASE_FILE_MODE: u32 = 0o600;
+const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub struct HistoryStore {
     connection: Connection,
@@ -262,6 +264,84 @@ impl HistoryStore {
         })
     }
 
+    pub fn clean(&mut self, now_ms: i64, dry_run: bool) -> Result<MaintenanceReport, HistoryError> {
+        let physical_before = self.storage_usage()?;
+        let retention_ms = i64::from(self.limits.retention_days).saturating_mul(MILLIS_PER_DAY);
+        let expire_before = now_ms.saturating_sub(retention_ms);
+        let (expired_count, expired_bytes): (i64, i64) = self.connection.query_row(
+            "SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0)
+             FROM history_entries
+             WHERE pinned = 0 AND copied_at < ?1",
+            params![expire_before],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let current_entries = i64::try_from(physical_before.entry_count)
+            .map_err(|_| HistoryError::InvalidLimits)?
+            .saturating_sub(expired_count);
+        let current_bytes = i64::try_from(physical_before.logical_text_bytes)
+            .map_err(|_| HistoryError::InvalidLimits)?
+            .saturating_sub(expired_bytes);
+        let planned_evictions = plan_unpinned_evictions(
+            &self.connection,
+            expire_before,
+            current_entries,
+            current_bytes,
+            self.limits.max_entries,
+            self.limits.max_history_bytes,
+        )?;
+        let (limit_evicted, limit_evicted_bytes, pinned_blocked) = match planned_evictions {
+            Some(entries) => {
+                let bytes = entries.iter().map(|(_, bytes)| *bytes).sum::<i64>();
+                (entries, bytes, false)
+            }
+            None => (Vec::new(), 0, true),
+        };
+
+        if !dry_run && (expired_count != 0 || !limit_evicted.is_empty()) {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
+                "DELETE FROM history_entries WHERE pinned = 0 AND copied_at < ?1",
+                params![expire_before],
+            )?;
+            for (id, _) in &limit_evicted {
+                transaction.execute("DELETE FROM history_entries WHERE id = ?1", params![id])?;
+            }
+            transaction.commit()?;
+            let _: (i64, i64, i64) =
+                self.connection
+                    .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+        }
+
+        let physical_after = if dry_run {
+            physical_before
+        } else {
+            self.storage_usage()?
+        };
+        let logical_after = if dry_run {
+            physical_before
+                .logical_text_bytes
+                .saturating_sub(u64::try_from(expired_bytes).unwrap_or_default())
+                .saturating_sub(u64::try_from(limit_evicted_bytes).unwrap_or_default())
+        } else {
+            physical_after.logical_text_bytes
+        };
+        Ok(MaintenanceReport {
+            dry_run,
+            expired_removed: expired_count as u64,
+            limit_evicted: limit_evicted.len() as u64,
+            pinned_blocked,
+            logical_before: physical_before.logical_text_bytes,
+            logical_after,
+            physical_before,
+            physical_after,
+            completed_at: now_ms,
+        })
+    }
+
     pub fn update_limits(&mut self, limits: Limits) -> Result<(), HistoryError> {
         if !limits.is_valid() {
             return Err(HistoryError::InvalidLimits);
@@ -407,6 +487,44 @@ fn ensure_limits_can_preserve_pinned(
         current_bytes -= bytes;
     }
     Ok(())
+}
+
+fn plan_unpinned_evictions(
+    connection: &Connection,
+    expire_before: i64,
+    mut current_entries: i64,
+    mut current_bytes: i64,
+    max_entries: u32,
+    max_history_bytes: u64,
+) -> Result<Option<Vec<(i64, i64)>>, HistoryError> {
+    let max_entries = i64::from(max_entries);
+    let max_history_bytes =
+        i64::try_from(max_history_bytes).map_err(|_| HistoryError::InvalidLimits)?;
+    let exceeds_limits =
+        |entries: i64, bytes: i64| entries > max_entries || bytes > max_history_bytes;
+    if !exceeds_limits(current_entries, current_bytes) {
+        return Ok(Some(Vec::new()));
+    }
+
+    let mut statement = connection.prepare(
+        "SELECT id, length(CAST(text AS BLOB))
+         FROM history_entries
+         WHERE pinned = 0 AND copied_at >= ?1
+         ORDER BY copy_order ASC, id ASC",
+    )?;
+    let mut rows = statement.query(params![expire_before])?;
+    let mut evicted = Vec::new();
+    while exceeds_limits(current_entries, current_bytes) {
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let id: i64 = row.get(0)?;
+        let bytes: i64 = row.get(1)?;
+        evicted.push((id, bytes));
+        current_entries -= 1;
+        current_bytes -= bytes;
+    }
+    Ok(Some(evicted))
 }
 
 fn sidecar_path(database_path: &Path, suffix: &str) -> PathBuf {

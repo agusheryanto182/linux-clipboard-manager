@@ -48,6 +48,10 @@ pub enum Request {
     UpdateSettings {
         settings: crate::config::settings::AppSettings,
     },
+    Clean {
+        dry_run: bool,
+    },
+    Storage,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,6 +76,8 @@ pub enum Response {
     Ack,
     Changed(bool),
     Settings(crate::config::settings::AppSettings),
+    Maintenance(crate::maintenance::cleaner::MaintenanceReport),
+    Storage(crate::maintenance::limits::StorageUsage),
     Error(ErrorCode),
 }
 

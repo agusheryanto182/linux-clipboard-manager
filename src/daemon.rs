@@ -119,6 +119,14 @@ impl DaemonService {
                 Ok(changed) => Response::Changed(changed),
                 Err(error) => Response::Error(map_history_error(error)),
             },
+            Request::Clean { dry_run } => match self.history.clean(dry_run) {
+                Ok(report) => Response::Maintenance(report),
+                Err(error) => Response::Error(map_history_error(error)),
+            },
+            Request::Storage => match self.history.storage_usage() {
+                Ok(usage) => Response::Storage(usage),
+                Err(error) => Response::Error(map_history_error(error)),
+            },
             Request::Shutdown => Response::Error(ErrorCode::InvalidRequest),
         };
         Ok(response)
