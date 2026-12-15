@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, and Phase 4 Tasks 15–18 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, explicit encrypted history/config backup, backup listing, and verified rotation. Restore, JSON import/export, automatic backup, and Debian packaging remain unimplemented; no service or shortcut was enabled.
+- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, and Phase 4 Tasks 15–19 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, encrypted history/config backup, verified rotation, and confirmed restore. JSON import/export, automatic backup, and Debian packaging remain unimplemented; no service or shortcut was enabled.
 
 ## Phase 0 evidence
 
@@ -45,10 +45,11 @@
 | Phase 4 Task 16: Nonblocking automatic maintenance scheduler | Complete; all tests, Clippy, release build, and daemon probe pass |
 | Phase 4 Task 17: Compressed authenticated backup creation | Complete; all tests, Clippy, release build, and dependency checks pass |
 | Phase 4 Task 18: Backup listing and verified rotation | Complete; all tests, Clippy, release build, and daemon link checks pass |
+| Phase 4 Task 19: Confirmed backup restore and recovery snapshot | Complete; all tests, Clippy, release build, and daemon link checks pass |
 
 ## Next actions
 
-1. Begin Phase 4 Task 19 with confirmed backup restore and recovery snapshots.
+1. Begin Phase 4 Task 20 with portable JSON and confirmed privacy deletion.
 
 ## Phase 1 Task 1 verification
 
@@ -168,3 +169,10 @@
 - The passphrase backup IPC integration test passes with responsive status/list requests and confirms no synthetic clipboard text appears in output.
 - Test-first deviation: rotation tests were first run after implementation; this is recorded rather than claimed as red/green.
 - Full suite: 186 tests, format, Clippy, release build, and daemon/UI link check pass. `clipboardd` remains GTK-free.
+
+## Phase 4 Task 19 verification
+
+- Seven synthetic restore tests and the private-daemon restore-job test pass for valid restore/config, recovery snapshot, wrong credential, corruption, incompatible schema, unsafe paths, injected transactional failure, pause/resume, and shared settings reload.
+- The GTK backup list/restore dialog is constructed with synthetic backup metadata and explicit confirmation; live click-through remains unverified because no safe key-injection tool is available.
+- Test-first red: restore tests initially failed because restore APIs were absent; transaction and credential failure paths now pass.
+- The full 208-test suite, formatting, Clippy, release build, `git diff --check`, and daemon/UI link checks pass. The dependency graph contains no Tokio runtime.

@@ -37,7 +37,9 @@ pub enum ClipboardCommand {
     SetClipboardText(String),
     SetExcludedApplications(Vec<String>),
     Pause,
+    PauseWithAck(SyncSender<()>),
     Resume,
+    ResumeWithAck(SyncSender<()>),
     Shutdown,
 }
 
@@ -93,6 +95,24 @@ impl ClipboardControl {
             .send(ClipboardCommand::Shutdown)
             .map_err(|_| io::Error::other("clipboard X11 event loop has stopped"))?;
         self.waker.wake()?;
+        Ok(())
+    }
+
+    pub fn pause_and_wait(&self, timeout: Duration) -> Result<(), BackendError> {
+        let (reply, acknowledged) = sync_channel(1);
+        self.send(ClipboardCommand::PauseWithAck(reply))?;
+        acknowledged.recv_timeout(timeout).map_err(|error| {
+            io::Error::other(format!("clipboard pause was not acknowledged: {error}"))
+        })?;
+        Ok(())
+    }
+
+    pub fn resume_and_wait(&self, timeout: Duration) -> Result<(), BackendError> {
+        let (reply, acknowledged) = sync_channel(1);
+        self.send(ClipboardCommand::ResumeWithAck(reply))?;
+        acknowledged.recv_timeout(timeout).map_err(|error| {
+            io::Error::other(format!("clipboard resume was not acknowledged: {error}"))
+        })?;
         Ok(())
     }
 }
@@ -349,9 +369,19 @@ impl ClipboardBackend {
                     self.recording = false;
                     self.cancel_all_inbound(captures)?;
                 }
+                Ok(ClipboardCommand::PauseWithAck(reply)) => {
+                    self.recording = false;
+                    self.cancel_all_inbound(captures)?;
+                    let _ = reply.try_send(());
+                }
                 Ok(ClipboardCommand::Resume) => {
                     self.recording = true;
                     self.capture_current_owner(captures)?;
+                }
+                Ok(ClipboardCommand::ResumeWithAck(reply)) => {
+                    self.recording = true;
+                    self.capture_current_owner(captures)?;
+                    let _ = reply.try_send(());
                 }
                 Ok(ClipboardCommand::Shutdown) => return Ok(true),
                 Err(TryRecvError::Empty) => return Ok(false),

@@ -59,18 +59,20 @@ One target-machine run returned 20 results in 10,877 µs. This is one synthetic 
 To inspect the native settings panel with synthetic defaults (no daemon, config file, or clipboard is used):
 
 ```bash
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 20s cargo run --locked --example gtk_settings_dialog_probe
+probe_config="$(mktemp -d)"
+trap 'rm -rf -- "$probe_config"' EXIT
+XDG_CONFIG_HOME="$probe_config" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 20s cargo run --locked --example gtk_settings_dialog_probe
 ```
 
-The probe displays the panel briefly and verifies default-form round-trip validation; saving is disabled.
+The probe displays the settings panel and restore dialog briefly with synthetic defaults/a backup row, verifies form validation, and keeps saving/restoration disabled; no daemon is started.
 
 ## Phase 4 manual maintenance
 
-`clipboard clean`, `clipboard clean --dry-run`, and `clipboard storage` report/remove expired or over-limit unpinned entries without printing clipboard text. The mandatory per-capture history limits remain active; automatic scheduling and backup/restore are not yet implemented.
+`clipboard clean`, `clipboard clean --dry-run`, and `clipboard storage` report/remove expired or over-limit unpinned entries without printing clipboard text. The persisted scheduler performs startup catch-up and daily cleaning when enabled; mandatory per-capture quotas remain active when it is off. Manual encrypted backup/list/restore is available, while unattended backup remains disabled until recovery-key setup is complete.
 
 ## Phase 4 manual encrypted backup
 
-After the package is installed, `clipboard backup setup` explicitly creates an app-specific age identity in Secret Service, then `clipboard backup` writes an encrypted snapshot of history and TOML settings to the configured backup directory. `clipboard backup list` shows metadata only; verified new files rotate older app-owned backups according to the 3-file/150 MiB defaults while preserving the newest backup. If Secret Service is unavailable, `clipboard backup create --passphrase` prompts without echo and uses age scrypt; automatic backup remains disabled until secure recovery export is configured. Keyring setup was not exercised in tests.
+After the package is installed, `clipboard backup setup` explicitly creates an app-specific age identity in Secret Service, then `clipboard backup` writes an encrypted snapshot of history and TOML settings to the configured backup directory. `clipboard backup list` shows metadata only; verified new files rotate older app-owned backups according to the 3-file/150 MiB defaults while preserving the newest backup. If Secret Service is unavailable, `clipboard backup create --passphrase` prompts without echo and uses age scrypt; automatic backup remains disabled until secure recovery export is configured. Restore requires explicit confirmation with `clipboard restore backup-<timestamp>.age --yes` and can use `--passphrase`; it creates a recovery snapshot before replacing data. A GTK backup-list/restore dialog is implemented, but its live click-through still needs manual verification. Keyring setup was not exercised in tests.
 
 ## Installation and usage
 

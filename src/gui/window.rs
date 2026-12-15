@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gtk4::prelude::*;
 
-use crate::settings_dialog::SettingsDialog;
+use crate::settings_dialog::{BackupRestoreDialog, SettingsDialog};
+use linux_clipboard_manager::backup::BackupJobStatus;
 use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::gui::model::{KeyInput, PopupAction, PopupController};
 use linux_clipboard_manager::gui::results::SearchResults;
@@ -86,6 +87,8 @@ struct PopupWindow {
     rows: HashMap<i64, gtk4::ListBoxRow>,
     worker: Option<GuiWorker>,
     settings_dialog: Option<SettingsDialog>,
+    backup_restore_dialog: Option<BackupRestoreDialog>,
+    active_restore_job: Option<u64>,
     pending_actions: HashMap<u64, UiActionTicket>,
     last_query: String,
     query_generation: u64,
@@ -124,6 +127,10 @@ impl PopupWindow {
                 dialog.set_status("Daemon unavailable");
                 dialog.set_save_enabled(false);
             }
+            if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                dialog.set_status("Daemon unavailable");
+                dialog.set_restore_enabled(false);
+            }
             return;
         };
         match worker.submit_action(action) {
@@ -135,6 +142,10 @@ impl PopupWindow {
                 if let Some(dialog) = self.settings_dialog.as_ref() {
                     dialog.set_status(&error.to_string());
                     dialog.set_save_enabled(!is_settings_load);
+                }
+                if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                    dialog.set_status(&error.to_string());
+                    dialog.set_restore_enabled(true);
                 }
             }
         }
@@ -221,6 +232,10 @@ impl PopupWindow {
                         dialog.set_save_enabled(true);
                     }
                 }
+                if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                    dialog.set_status(&error);
+                    dialog.set_restore_enabled(true);
+                }
                 return false;
             }
         };
@@ -273,6 +288,59 @@ impl PopupWindow {
             (UiAction::UpdateSettings { .. }, UiActionResponse::Settings(settings)) => {
                 self.apply_settings(settings, "Settings saved");
             }
+            (UiAction::ListBackups, UiActionResponse::Backups(backups)) => {
+                if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                    dialog.set_backups(&backups);
+                }
+            }
+            (UiAction::RestoreBackup { .. }, UiActionResponse::BackupStarted { job_id }) => {
+                self.active_restore_job = Some(job_id);
+                if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                    dialog.clear_passphrase();
+                    dialog.set_status("Restoring and verifying backup…");
+                    dialog.set_restore_enabled(false);
+                }
+                self.schedule_restore_status_poll(job_id);
+            }
+            (
+                UiAction::BackupStatus { job_id },
+                UiActionResponse::BackupStatus {
+                    job_id: response_id,
+                    status,
+                },
+            ) if job_id == response_id && self.active_restore_job == Some(job_id) => match status {
+                BackupJobStatus::Running => self.schedule_restore_status_poll(job_id),
+                BackupJobStatus::Restored(report) => {
+                    self.active_restore_job = None;
+                    let message = if report.runtime_controls_applied {
+                        format!(
+                            "Restore complete; recovery snapshot {}",
+                            report.recovery_backup
+                        )
+                    } else {
+                        "Restore complete; runtime controls need attention".to_owned()
+                    };
+                    self.apply_settings(report.settings, &message);
+                    if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                        dialog.set_status(&message);
+                        dialog.set_restore_enabled(true);
+                    }
+                    self.submit_query(self.last_query.clone());
+                }
+                BackupJobStatus::Failed(code) => {
+                    self.active_restore_job = None;
+                    let message = format!("Restore failed: {code:?}");
+                    self.status.set_text(&message);
+                    if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+                        dialog.set_status(&message);
+                        dialog.set_restore_enabled(true);
+                    }
+                }
+                _ => {
+                    self.active_restore_job = None;
+                    self.status.set_text("Unexpected restore job result");
+                }
+            },
             _ => self.status.set_text("Unexpected daemon response"),
         }
         false
@@ -354,6 +422,15 @@ impl PopupWindow {
                 None => {}
             }
         });
+        let restore_button = dialog.restore_button.clone();
+        let restore_state = self.active_window.clone();
+        restore_button.connect_clicked(move |_| {
+            if let Some(state) = restore_state.upgrade()
+                && let Some(popup) = state.borrow_mut().as_mut()
+            {
+                popup.open_backup_restore();
+            }
+        });
         let close_state = self.active_window.clone();
         dialog.window.connect_close_request(move |_| {
             if let Some(state) = close_state.upgrade()
@@ -366,6 +443,78 @@ impl PopupWindow {
         dialog.window.present();
         self.settings_dialog = Some(dialog);
         self.submit_action(UiAction::GetSettings);
+    }
+
+    fn open_backup_restore(&mut self) {
+        if let Some(dialog) = self.backup_restore_dialog.as_ref() {
+            dialog.window.present();
+            dialog.set_status("Loading local backups…");
+            self.submit_action(UiAction::ListBackups);
+            return;
+        }
+        let parent = self
+            .settings_dialog
+            .as_ref()
+            .map(|dialog| dialog.window.clone())
+            .unwrap_or_else(|| self.window.clone());
+        let dialog = BackupRestoreDialog::new(&self.application, &parent);
+        let restore_button = dialog.restore_button.clone();
+        let restore_state = self.active_window.clone();
+        restore_button.connect_clicked(move |_| {
+            let Some(state) = restore_state.upgrade() else {
+                return;
+            };
+            let mut active = state.borrow_mut();
+            let Some(popup) = active.as_mut() else {
+                return;
+            };
+            let request = popup.backup_restore_dialog.as_ref().and_then(|dialog| {
+                if !dialog.is_confirmed() {
+                    dialog.set_status("Confirm the replacement warning to continue.");
+                    return None;
+                }
+                let Some(file_name) = dialog.selected_file_name() else {
+                    dialog.set_status("Select a backup first.");
+                    return None;
+                };
+                Some((file_name, dialog.passphrase()))
+            });
+            if let Some((file_name, passphrase)) = request {
+                if let Some(dialog) = popup.backup_restore_dialog.as_ref() {
+                    dialog.clear_passphrase();
+                    dialog.set_status("Submitting restore…");
+                    dialog.set_restore_enabled(false);
+                }
+                popup.submit_action(UiAction::RestoreBackup {
+                    file_name,
+                    passphrase,
+                });
+            }
+        });
+        let close_state = self.active_window.clone();
+        dialog.window.connect_close_request(move |_| {
+            if let Some(state) = close_state.upgrade()
+                && let Some(popup) = state.borrow_mut().as_mut()
+            {
+                drop(popup.backup_restore_dialog.take());
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        dialog.window.present();
+        self.backup_restore_dialog = Some(dialog);
+        self.submit_action(UiAction::ListBackups);
+    }
+
+    fn schedule_restore_status_poll(&self, job_id: u64) {
+        let state = self.active_window.clone();
+        let _ = gtk4::glib::timeout_add_local_once(Duration::from_millis(200), move || {
+            if let Some(state) = state.upgrade()
+                && let Some(popup) = state.borrow_mut().as_mut()
+                && popup.active_restore_job == Some(job_id)
+            {
+                popup.submit_action(UiAction::BackupStatus { job_id });
+            }
+        });
     }
 
     fn handle_key(&mut self, key: KeyInput) -> PopupAction {
@@ -747,6 +896,8 @@ fn build_window(
         rows: HashMap::new(),
         worker,
         settings_dialog: None,
+        backup_restore_dialog: None,
+        active_restore_job: None,
         pending_actions: HashMap::new(),
         last_query: String::new(),
         query_generation: 0,

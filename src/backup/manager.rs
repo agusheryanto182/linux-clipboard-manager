@@ -6,15 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use age::secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-use crate::config::settings::SettingsStore;
+use crate::config::settings::{AppSettings, SettingsStore};
 use crate::history::HistoryClient;
 use crate::history::migrations::CURRENT_SCHEMA_VERSION;
 
-use super::BackupError;
 use super::keys::SecretServiceKeyStore;
 use super::writer::{
+    MAX_BACKUP_FILE_BYTES, decrypt_backup, decrypt_backup_with_passphrase,
     validate_backup_directory, write_verified_backup, write_verified_backup_with_passphrase,
 };
+use super::{BackupCredentials, BackupError, RestoreReport};
 
 const MAX_BACKUP_DIRECTORY_ENTRIES: usize = 10_000;
 
@@ -141,9 +142,7 @@ impl BackupManager {
         settings: &SettingsStore,
         passphrase: Option<SecretString>,
     ) -> Result<BackupReceipt, BackupError> {
-        let database = history
-            .snapshot_bytes()
-            .map_err(|error| BackupError::History(error.to_string()))?;
+        let database = history.snapshot_bytes().map_err(BackupError::History)?;
         let (app_settings, config) = settings
             .serialize_snapshot()
             .map_err(|error| BackupError::Settings(error.to_string()))?;
@@ -201,6 +200,99 @@ impl BackupManager {
             created_at,
             rotation,
             rotation_warning,
+        })
+    }
+
+    pub fn restore(
+        &self,
+        file_name: &str,
+        credentials: BackupCredentials,
+        history: &HistoryClient,
+        settings: &SettingsStore,
+    ) -> Result<RestoreReport, BackupError> {
+        let backup_info = self
+            .list_backups()?
+            .into_iter()
+            .find(|backup| backup.file_name == file_name)
+            .ok_or(BackupError::NotFound)?;
+        let backup_path = self.directory.join(&backup_info.file_name);
+        let metadata = fs::symlink_metadata(&backup_path)?;
+        if metadata.len() > MAX_BACKUP_FILE_BYTES as u64 {
+            return Err(BackupError::SnapshotTooLarge {
+                bytes: metadata.len(),
+                max: MAX_BACKUP_FILE_BYTES,
+            });
+        }
+        let encrypted = fs::read(&backup_path)?;
+        let (header, config_bytes, database_bytes) = match &credentials {
+            BackupCredentials::SecretService => {
+                let identity = self.key_store.load_identity()?;
+                decrypt_backup(&encrypted, &identity)?
+            }
+            BackupCredentials::Passphrase(passphrase) => {
+                decrypt_backup_with_passphrase(&encrypted, passphrase.clone())?
+            }
+        };
+        if header.schema_version != CURRENT_SCHEMA_VERSION {
+            return Err(BackupError::UnsupportedSchema(header.schema_version));
+        }
+        let config_text =
+            String::from_utf8(config_bytes).map_err(|_| BackupError::InvalidFormat)?;
+        let mut restored_settings: AppSettings =
+            toml::from_str(&config_text).map_err(|_| BackupError::InvalidFormat)?;
+        restored_settings
+            .validate()
+            .map_err(|_| BackupError::InvalidFormat)?;
+        restored_settings.automatic_backup = false;
+        restored_settings.respect_sensitive_hints = true;
+
+        let previous_settings = settings
+            .load_or_default()
+            .map_err(|error| BackupError::Settings(error.to_string()))?;
+        let previous_database =
+            history
+                .snapshot_bytes()
+                .map_err(|error| BackupError::RestoreStage {
+                    stage: "capturing the recovery snapshot",
+                    source: Box::new(BackupError::History(error)),
+                })?;
+        let recovery_backup = self
+            .create(history, settings, credentials.passphrase_for_recovery())
+            .map_err(|error| BackupError::RestoreStage {
+                stage: "creating the recovery backup",
+                source: Box::new(error),
+            })?
+            .file_name;
+
+        let restored_entries = history
+            .restore_snapshot(database_bytes.clone(), restored_settings.history_limits())
+            .map_err(|error| BackupError::RestoreStage {
+                stage: "replacing the history database",
+                source: Box::new(BackupError::History(error)),
+            })?;
+        if let Err(error) = settings.save_atomic(&restored_settings) {
+            if history
+                .restore_snapshot(
+                    previous_database.clone(),
+                    previous_settings.history_limits(),
+                )
+                .is_err()
+            {
+                return Err(BackupError::RestoreStage {
+                    stage: "rolling back the history database",
+                    source: Box::new(BackupError::RollbackFailed),
+                });
+            }
+            return Err(BackupError::RestoreStage {
+                stage: "saving restored settings",
+                source: Box::new(BackupError::Settings(error.to_string())),
+            });
+        }
+        Ok(RestoreReport {
+            restored_entries,
+            recovery_backup,
+            settings: restored_settings,
+            runtime_controls_applied: false,
         })
     }
 }

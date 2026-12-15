@@ -404,18 +404,20 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 
 ### Task 19: Confirmed backup restore and recovery snapshot
 
-**Files:** Create `src/backup/restore.rs` and `tests/backup_restore.rs`; modify `src/history/{store.rs,worker.rs}`, `src/backup/{manager.rs,worker.rs}`, IPC, daemon, CLI, GUI, and documentation.
+**Files:** Create `src/backup/restore.rs` and `tests/backup_restore.rs`; modify `src/history/{store.rs,worker.rs}`, `src/backup/{manager.rs,worker.rs}`, IPC, daemon, CLI, `src/gui/{worker.rs,window.rs,settings_dialog.rs}`, and documentation.
 
 **Interfaces:**
-- Produces `BackupManager::restore(file_name, credentials)` with strict basename/path validation, version/schema/authentication checks, and pre-restore encrypted recovery snapshot where storage permits.
+- Produces `BackupCredentials::{SecretService, Passphrase(SecretString)}`, `BackupManager::restore(file_name, credentials, history, settings)`, and `RestoreReport`; accepts only a basename returned by `list_backups` and creates a verified encrypted recovery snapshot before replacement where storage permits.
+- Extend `HistoryStore::restore_snapshot(database_bytes, limits)` and history-worker command so validation, quota preflight, FTS rebuild, and row replacement run in one SQLite transaction.
+- Provide a GTK backup list/restore dialog showing only file names, dates, and sizes; accept an optional hidden passphrase, require a visible confirmation, and poll restore job status asynchronously.
 - Deserialize/validate a restored SQLite snapshot in memory, then replace history transactionally through the history worker; apply validated settings with rollback on error. Pause writes during restore and resume afterward.
 - CLI/UI destructive restore requires explicit confirmation; authentication/corruption/interruption failures leave current history/config intact.
 
-- [ ] **Step 1: Write failing tests** `restores_valid_history_and_config`, `wrong_identity_preserves_current_data`, `corrupt_or_incompatible_backup_rejected`, `interrupted_restore_rolls_back`, `restore_creates_recovery_snapshot`, and `unsafe_backup_path_rejected`.
-- [ ] **Step 2: Run isolated restore tests red** with two synthetic databases and temporary backup/config paths.
-- [ ] **Step 3: Implement validated transactional restore and recovery snapshot**; do not copy active SQLite files without the backup API/WAL state.
-- [ ] **Step 4: Test cancellation and every failure boundary;** verify current data remains readable after injected failures.
-- [ ] **Step 5: Run Rust gates and commit** with message `feat: restore encrypted clipboard history` plus Junie trailer.
+- [x] **Step 1: Add synthetic tests** `restores_valid_history_and_config_with_recovery_snapshot`, `wrong_identity_preserves_current_history_and_config`, `corrupt_backup_preserves_current_history_and_config`, `incompatible_database_schema_is_rejected`, `interrupted_restore_transaction_preserves_existing_history`, `unsafe_backup_path_is_rejected`, and GUI-worker list/start/poll restore action tests.
+- [x] **Step 2: Run isolated restore tests red** with two synthetic databases and temporary backup/config paths; the missing restore APIs failed before implementation.
+- [x] **Step 3: Implement validated transactional restore and recovery snapshot**; do not copy active SQLite files without the backup API/WAL state.
+- [x] **Step 4: Test wrong credentials, corruption, interruption, recovery snapshots, and runtime pause/resume;** current history/config remain readable after failures. The GTK dialog probe shows synthetic metadata/confirmation; a live click-through remains unverified because no safe key-injection tool is installed.
+- [x] **Step 5: Run Rust gates and commit** with message `feat: restore encrypted clipboard history` plus Junie trailer.
 
 ### Task 20: Portable JSON and confirmed privacy deletion
 

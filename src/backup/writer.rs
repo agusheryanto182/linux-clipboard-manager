@@ -16,7 +16,8 @@ use super::format::{
     write_payload,
 };
 
-const MAX_BACKUP_FILE_BYTES: usize = MAX_BACKUP_SNAPSHOT_BYTES + MAX_HEADER_BYTES + 1024 * 1024;
+pub(crate) const MAX_BACKUP_FILE_BYTES: usize =
+    MAX_BACKUP_SNAPSHOT_BYTES + MAX_HEADER_BYTES + 1024 * 1024;
 const MAX_PASSPHRASE_BYTES: usize = 1024;
 static PARTIAL_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 

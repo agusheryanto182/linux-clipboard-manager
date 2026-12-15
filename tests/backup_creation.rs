@@ -37,6 +37,8 @@ fn snapshot_includes_wal_entries() {
 
     let snapshot = store.snapshot_bytes().unwrap();
 
+    assert_eq!(&snapshot[..16], b"SQLite format 3\0");
+    assert_eq!((snapshot[18], snapshot[19]), (1, 1));
     assert!(contains_bytes(&snapshot, SNAPSHOT_TEXT.as_bytes()));
 }
 

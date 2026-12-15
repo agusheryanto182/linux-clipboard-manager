@@ -80,6 +80,11 @@ pub enum Request {
     BackupStatus {
         job_id: u64,
     },
+    RestoreBackup {
+        file_name: String,
+        passphrase: Option<IpcSecret>,
+        confirmed: bool,
+    },
     ListBackups,
 }
 

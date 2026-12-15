@@ -1,7 +1,7 @@
 //! SQLite history operations.
 
 use std::fs::{self, Metadata, OpenOptions};
-use std::io;
+use std::io::{self, Cursor};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::HistoryError;
 use super::migrations;
-use super::model::{Entry, EntrySummary, SaveOutcome};
+use super::model::{Entry, EntrySummary, MAX_ENTRY_BYTES, SaveOutcome};
 
 const DATABASE_FILE_MODE: u32 = 0o600;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
@@ -298,7 +298,167 @@ impl HistoryStore {
                 max: MAX_BACKUP_SNAPSHOT_BYTES,
             });
         }
-        Ok(snapshot.to_vec())
+        let mut snapshot = snapshot.to_vec();
+        if snapshot.len() < 20 || &snapshot[..16] != b"SQLite format 3\0" {
+            return Err(HistoryError::InvalidSnapshot);
+        }
+        snapshot[18] = 1;
+        snapshot[19] = 1;
+        Ok(snapshot)
+    }
+
+    pub fn restore_snapshot(
+        &mut self,
+        database_bytes: &[u8],
+        limits: Limits,
+    ) -> Result<u64, HistoryError> {
+        if database_bytes.len() > MAX_BACKUP_SNAPSHOT_BYTES {
+            return Err(HistoryError::SnapshotTooLarge {
+                bytes: database_bytes.len() as u64,
+                max: MAX_BACKUP_SNAPSHOT_BYTES,
+            });
+        }
+        if !limits.is_valid() {
+            return Err(HistoryError::InvalidLimits);
+        }
+        let mut source = Connection::open_in_memory()
+            .map_err(|error| restore_sqlite_error("opening snapshot database", error))?;
+        source
+            .deserialize_read_exact(
+                MAIN_DB,
+                Cursor::new(database_bytes),
+                database_bytes.len(),
+                false,
+            )
+            .map_err(|error| restore_sqlite_error("deserializing snapshot database", error))?;
+        let schema_version: i64 = source
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|error| restore_sqlite_error("reading snapshot schema", error))?;
+        if schema_version != migrations::CURRENT_SCHEMA_VERSION {
+            return Err(HistoryError::UnsupportedSchema(schema_version));
+        }
+        let integrity: String = source
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .map_err(|error| restore_sqlite_error("checking snapshot integrity", error))?;
+        if integrity != "ok" {
+            return Err(HistoryError::InvalidSnapshot);
+        }
+        validate_snapshot_entries(&source, limits.max_entry_bytes)?;
+        ensure_limits_can_preserve_pinned(&source, limits.max_entries, limits.max_history_bytes)?;
+        let last_maintenance_at: Option<i64> = source
+            .query_row(
+                "SELECT last_maintenance_at FROM maintenance_state WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| restore_sqlite_error("reading snapshot maintenance state", error))?;
+
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| restore_sqlite_error("starting history replacement", error))?;
+        transaction
+            .execute("DELETE FROM history_entries", [])
+            .map_err(|error| restore_sqlite_error("clearing existing history", error))?;
+        {
+            let mut select = source
+                .prepare(
+                    "SELECT id, text, content_hash, copied_at, pinned, copy_order
+                 FROM history_entries ORDER BY id ASC",
+                )
+                .map_err(|error| restore_sqlite_error("reading snapshot entries", error))?;
+            let mut rows = select
+                .query([])
+                .map_err(|error| restore_sqlite_error("querying snapshot entries", error))?;
+            loop {
+                let Some(row) = rows
+                    .next()
+                    .map_err(|error| restore_sqlite_error("reading snapshot row", error))?
+                else {
+                    break;
+                };
+                transaction
+                    .execute(
+                        "INSERT INTO history_entries
+                     (id, text, content_hash, copied_at, pinned, copy_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            row.get::<_, i64>(0).map_err(|error| restore_sqlite_error(
+                                "reading snapshot row id",
+                                error
+                            ))?,
+                            row.get::<_, String>(1)
+                                .map_err(|error| restore_sqlite_error(
+                                    "reading snapshot row text",
+                                    error
+                                ))?,
+                            row.get::<_, Vec<u8>>(2)
+                                .map_err(|error| restore_sqlite_error(
+                                    "reading snapshot row hash",
+                                    error
+                                ))?,
+                            row.get::<_, i64>(3).map_err(|error| restore_sqlite_error(
+                                "reading snapshot timestamp",
+                                error
+                            ))?,
+                            row.get::<_, bool>(4).map_err(|error| restore_sqlite_error(
+                                "reading snapshot pin state",
+                                error
+                            ))?,
+                            row.get::<_, i64>(5).map_err(|error| restore_sqlite_error(
+                                "reading snapshot order",
+                                error
+                            ))?
+                        ],
+                    )
+                    .map_err(|error| restore_sqlite_error("inserting restored row", error))?;
+            }
+        }
+        transaction
+            .execute(
+                "DELETE FROM history_entries
+             WHERE pinned = 0 AND length(CAST(text AS BLOB)) > ?1",
+                params![limits.max_entry_bytes as i64],
+            )
+            .map_err(|error| restore_sqlite_error("applying restored item-size limit", error))?;
+        transaction
+            .execute("DELETE FROM maintenance_state", [])
+            .map_err(|error| restore_sqlite_error("replacing maintenance state", error))?;
+        if let Some(last_maintenance_at) = last_maintenance_at {
+            transaction
+                .execute(
+                    "INSERT INTO maintenance_state (singleton, last_maintenance_at) VALUES (1, ?1)",
+                    params![last_maintenance_at],
+                )
+                .map_err(|error| restore_sqlite_error("restoring maintenance state", error))?;
+        }
+        enforce_storage_limits(
+            &transaction,
+            0,
+            0,
+            limits.max_entries,
+            limits.max_history_bytes,
+        )?;
+        transaction
+            .commit()
+            .map_err(|error| restore_sqlite_error("committing history replacement", error))?;
+        self.limits = limits;
+        let _: (i64, i64, i64) = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|error| restore_sqlite_error("checkpointing restored history", error))?;
+        Ok(self
+            .storage_usage()
+            .map_err(|error| match error {
+                HistoryError::Sqlite(source) => {
+                    restore_sqlite_error("measuring restored history", source)
+                }
+                other => other,
+            })?
+            .entry_count)
     }
 
     pub fn clean(&mut self, now_ms: i64, dry_run: bool) -> Result<MaintenanceReport, HistoryError> {
@@ -570,6 +730,34 @@ fn plan_unpinned_evictions(
         current_bytes -= bytes;
     }
     Ok(Some(evicted))
+}
+
+fn restore_sqlite_error(stage: &'static str, source: rusqlite::Error) -> HistoryError {
+    HistoryError::RestoreSqlite { stage, source }
+}
+
+fn validate_snapshot_entries(
+    connection: &Connection,
+    max_entry_bytes: usize,
+) -> Result<(), HistoryError> {
+    let mut statement =
+        connection.prepare("SELECT text, content_hash, pinned FROM history_entries")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        let hash: Vec<u8> = row.get(1)?;
+        let pinned: bool = row.get(2)?;
+        if text.is_empty()
+            || text.len() > MAX_ENTRY_BYTES
+            || hash.as_slice() != &content_digest(&text)[..]
+        {
+            return Err(HistoryError::InvalidSnapshot);
+        }
+        if pinned && text.len() > max_entry_bytes {
+            return Err(HistoryError::PinnedCapacityExceeded);
+        }
+    }
+    Ok(())
 }
 
 fn sidecar_path(database_path: &Path, suffix: &str) -> PathBuf {

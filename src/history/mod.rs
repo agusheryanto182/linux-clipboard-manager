@@ -18,14 +18,34 @@ pub enum HistoryError {
     UnsafePath(PathBuf),
     JournalModeUnavailable,
     EmptyText,
-    EntryTooLarge { bytes: usize, max: usize },
-    ItemExceedsHistoryBudget { bytes: usize, max: u64 },
+    EntryTooLarge {
+        bytes: usize,
+        max: usize,
+    },
+    ItemExceedsHistoryBudget {
+        bytes: usize,
+        max: u64,
+    },
     InvalidLimits,
     PinnedCapacityExceeded,
-    SearchQueryTooLarge { bytes: usize, max: usize },
+    SearchQueryTooLarge {
+        bytes: usize,
+        max: usize,
+    },
     UnsupportedSchema(i64),
-    ResultLimitExceeded { limit: u16, max: u16 },
-    SnapshotTooLarge { bytes: u64, max: usize },
+    ResultLimitExceeded {
+        limit: u16,
+        max: u16,
+    },
+    SnapshotTooLarge {
+        bytes: u64,
+        max: usize,
+    },
+    InvalidSnapshot,
+    RestoreSqlite {
+        stage: &'static str,
+        source: rusqlite::Error,
+    },
 }
 
 impl std::fmt::Display for HistoryError {
@@ -73,6 +93,10 @@ impl std::fmt::Display for HistoryError {
             Self::SnapshotTooLarge { bytes, max } => {
                 write!(formatter, "history snapshot size {bytes} exceeds maximum {max} bytes")
             }
+            Self::InvalidSnapshot => formatter.write_str("history snapshot is invalid"),
+            Self::RestoreSqlite { stage, .. } => {
+                write!(formatter, "history restore failed during {stage}")
+            }
         }
     }
 }
@@ -81,6 +105,7 @@ impl std::error::Error for HistoryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sqlite(error) => Some(error),
+            Self::RestoreSqlite { source, .. } => Some(source),
             Self::Io(error) => Some(error),
             _ => None,
         }

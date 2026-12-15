@@ -63,6 +63,13 @@ enum Command {
         dry_run: bool,
     },
     Storage,
+    Restore {
+        file_name: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        passphrase: bool,
+    },
     Backup {
         #[command(subcommand)]
         command: Option<BackupCommand>,
@@ -160,6 +167,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
             _ => return Err("unexpected response to storage request".into()),
         },
+        Command::Restore {
+            file_name,
+            yes,
+            passphrase,
+        } => {
+            if !yes {
+                return Err("restoring history requires explicit --yes confirmation".into());
+            }
+            let passphrase = if passphrase {
+                Some(prompt_backup_passphrase()?)
+            } else {
+                None
+            };
+            let job_id = match request_daemon(Request::RestoreBackup {
+                file_name,
+                passphrase,
+                confirmed: true,
+            })? {
+                Response::BackupStarted { job_id } => job_id,
+                Response::Error(code) => return Err(backup_error_message(code).into()),
+                _ => return Err("unexpected response to restore request".into()),
+            };
+            match wait_for_backup_job(job_id)? {
+                BackupJobStatus::Restored(report) => {
+                    println!(
+                        "restored {} entries; recovery snapshot {}",
+                        report.restored_entries, report.recovery_backup
+                    );
+                    if !report.runtime_controls_applied {
+                        eprintln!(
+                            "restore completed, but desktop controls did not fully reload; recording may remain paused"
+                        );
+                    }
+                }
+                _ => return Err("unexpected restore job result".into()),
+            }
+        }
         Command::Backup { command } => match command {
             None => create_backup(None)?,
             Some(BackupCommand::List) => match request_daemon(Request::ListBackups)? {
@@ -189,16 +233,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(BackupCommand::Create { passphrase }) => {
                 let passphrase = if passphrase {
-                    let first = SecretString::from(rpassword::prompt_password(
-                        "Enter backup passphrase (minimum 12 characters): ",
-                    )?);
-                    let confirmation = SecretString::from(rpassword::prompt_password(
-                        "Confirm backup passphrase: ",
-                    )?);
-                    if first.expose_secret() != confirmation.expose_secret() {
-                        return Err("backup passphrases do not match".into());
-                    }
-                    Some(IpcSecret::new(first.expose_secret().to_owned()))
+                    Some(prompt_backup_passphrase()?)
                 } else {
                     None
                 };
@@ -277,6 +312,18 @@ fn create_backup(passphrase: Option<IpcSecret>) -> Result<(), Box<dyn std::error
         }
         _ => Err("unexpected backup job result".into()),
     }
+}
+
+fn prompt_backup_passphrase() -> Result<IpcSecret, Box<dyn std::error::Error>> {
+    let first = SecretString::from(rpassword::prompt_password(
+        "Enter backup passphrase (minimum 12 characters): ",
+    )?);
+    let confirmation =
+        SecretString::from(rpassword::prompt_password("Confirm backup passphrase: ")?);
+    if first.expose_secret() != confirmation.expose_secret() {
+        return Err("backup passphrases do not match".into());
+    }
+    Ok(IpcSecret::new(first.expose_secret().to_owned()))
 }
 
 fn wait_for_backup_job(job_id: u64) -> Result<BackupJobStatus, Box<dyn std::error::Error>> {
@@ -491,6 +538,27 @@ mod tests {
             Command::Backup {
                 command: Some(BackupCommand::Create { passphrase: true })
             }
+        ));
+    }
+
+    #[test]
+    fn restore_requires_explicit_confirmation_and_accepts_hidden_passphrase_mode() {
+        let cli = Cli::try_parse_from([
+            "clipboard",
+            "restore",
+            "backup-123.age",
+            "--yes",
+            "--passphrase",
+        ])
+        .unwrap();
+
+        assert!(matches!(
+            cli.command,
+            Command::Restore {
+                file_name,
+                yes: true,
+                passphrase: true
+            } if file_name == "backup-123.age"
         ));
     }
 }

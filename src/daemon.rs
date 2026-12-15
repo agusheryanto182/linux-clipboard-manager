@@ -1,12 +1,14 @@
 use std::env;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
 use age::secrecy::SecretString;
 
-use crate::backup::{BackupManager, BackupWorker};
+use crate::backup::{BackupCredentials, BackupManager, BackupWorker};
 use crate::clipboard::x11::ClipboardBackend;
 use crate::clipboard::x11::{ClipboardCommand, ClipboardControl};
 use crate::config::paths::{
@@ -26,8 +28,8 @@ pub struct DaemonService {
     history: HistoryClient,
     clipboard: ClipboardControl,
     started_at: Instant,
-    recording: bool,
-    settings: AppSettings,
+    recording: Arc<AtomicBool>,
+    settings: Arc<Mutex<AppSettings>>,
     settings_store: Option<SettingsStore>,
     maintenance: Option<MaintenanceControl>,
     backup_worker: Option<BackupWorker>,
@@ -39,8 +41,8 @@ impl DaemonService {
             history,
             clipboard,
             started_at,
-            recording: true,
-            settings: AppSettings::default(),
+            recording: Arc::new(AtomicBool::new(true)),
+            settings: Arc::new(Mutex::new(AppSettings::default())),
             settings_store: None,
             maintenance: None,
             backup_worker: None,
@@ -58,8 +60,8 @@ impl DaemonService {
             history,
             clipboard,
             started_at,
-            recording: settings.recording_enabled,
-            settings,
+            recording: Arc::new(AtomicBool::new(settings.recording_enabled)),
+            settings: Arc::new(Mutex::new(settings)),
             settings_store: Some(settings_store),
             maintenance: None,
             backup_worker: None,
@@ -81,23 +83,36 @@ impl DaemonService {
     }
 
     pub fn with_backup_worker(mut self, backup_worker: BackupWorker) -> Self {
+        self.recording = backup_worker.recording_state();
+        self.settings = backup_worker.settings_state();
         self.backup_worker = Some(backup_worker);
         self
     }
 
     pub fn handle_request(&mut self, request: Request) -> Result<Response, ServerError> {
+        if self
+            .backup_worker
+            .as_ref()
+            .is_some_and(BackupWorker::is_restore_running)
+            && !matches!(
+                &request,
+                Request::Status | Request::BackupStatus { .. } | Request::Shutdown
+            )
+        {
+            return Ok(Response::Error(ErrorCode::TemporarilyUnavailable));
+        }
         let response = match request {
             Request::Ping => Response::Pong,
             Request::Status => Response::Status(DaemonStatus {
                 daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
                 uptime_seconds: self.started_at.elapsed().as_secs(),
-                capture: if self.recording {
+                capture: if self.recording.load(Ordering::Acquire) {
                     CaptureState::Recording
                 } else {
                     CaptureState::Paused
                 },
             }),
-            Request::GetSettings => Response::Settings(self.settings.clone()),
+            Request::GetSettings => Response::Settings(self.current_settings()),
             Request::UpdateSettings { settings } => return Ok(self.update_settings(settings)),
             Request::Page { offset, limit } => match self.history.page(offset, limit) {
                 Ok(entries) => Response::Entries(entries),
@@ -128,14 +143,14 @@ impl DaemonService {
             },
             Request::Pause => match self.clipboard.send(ClipboardCommand::Pause) {
                 Ok(()) => {
-                    self.recording = false;
+                    self.recording.store(false, Ordering::Release);
                     Response::Ack
                 }
                 Err(_) => Response::Error(ErrorCode::TemporarilyUnavailable),
             },
             Request::Resume => match self.clipboard.send(ClipboardCommand::Resume) {
                 Ok(()) => {
-                    self.recording = true;
+                    self.recording.store(true, Ordering::Release);
                     Response::Ack
                 }
                 Err(_) => Response::Error(ErrorCode::TemporarilyUnavailable),
@@ -164,6 +179,11 @@ impl DaemonService {
                 None => Response::Error(ErrorCode::TemporarilyUnavailable),
             },
             Request::CreateBackup { passphrase } => self.start_backup(passphrase),
+            Request::RestoreBackup {
+                file_name,
+                passphrase,
+                confirmed,
+            } => self.start_restore(file_name, passphrase, confirmed),
             Request::BackupStatus { job_id } => match &self.backup_worker {
                 Some(backup) => match backup.status(job_id) {
                     Some(status) => Response::BackupStatus { job_id, status },
@@ -196,7 +216,7 @@ impl DaemonService {
         let Some(settings_store) = self.settings_store.as_ref() else {
             return Response::Error(ErrorCode::TemporarilyUnavailable);
         };
-        let previous_settings = self.settings.clone();
+        let previous_settings = self.current_settings();
         let previous_limits = previous_settings.history_limits();
         if let Err(error) = self.history.update_limits(settings.history_limits()) {
             return Response::Error(map_history_error(error));
@@ -255,14 +275,25 @@ impl DaemonService {
             }
             return Response::Error(ErrorCode::TemporarilyUnavailable);
         }
-        self.recording = settings.recording_enabled;
+        self.recording
+            .store(settings.recording_enabled, Ordering::Release);
         if settings.automatic_cleaning != previous_settings.automatic_cleaning
             && let Some(maintenance) = &self.maintenance
         {
             maintenance.set_enabled(settings.automatic_cleaning);
         }
-        self.settings = settings.clone();
+        *self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = settings.clone();
         Response::Settings(settings)
+    }
+
+    fn current_settings(&self) -> AppSettings {
+        self.settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn start_backup(&self, passphrase: Option<crate::ipc::protocol::IpcSecret>) -> Response {
@@ -274,6 +305,62 @@ impl DaemonService {
         match backup_worker.start_create(passphrase) {
             Ok(job_id) => Response::BackupStarted { job_id },
             Err(_) => Response::Error(ErrorCode::TemporarilyUnavailable),
+        }
+    }
+
+    fn start_restore(
+        &self,
+        file_name: String,
+        passphrase: Option<crate::ipc::protocol::IpcSecret>,
+        confirmed: bool,
+    ) -> Response {
+        if !confirmed {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        let Some(backup_worker) = &self.backup_worker else {
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        };
+        let previous_settings = self.current_settings();
+        let was_recording = self.recording.load(Ordering::Acquire);
+        if was_recording
+            && self
+                .clipboard
+                .pause_and_wait(std::time::Duration::from_secs(3))
+                .is_err()
+        {
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        }
+        self.recording.store(false, Ordering::Release);
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.set_enabled(false);
+        }
+        let credentials = match passphrase {
+            Some(passphrase) => BackupCredentials::Passphrase(SecretString::from(
+                passphrase.expose_secret().to_owned(),
+            )),
+            None => BackupCredentials::SecretService,
+        };
+        match backup_worker.start_restore(
+            file_name,
+            credentials,
+            previous_settings.clone(),
+            was_recording,
+        ) {
+            Ok(job_id) => Response::BackupStarted { job_id },
+            Err(_) => {
+                if let Some(maintenance) = &self.maintenance {
+                    maintenance.set_enabled(previous_settings.automatic_cleaning);
+                }
+                if was_recording
+                    && self
+                        .clipboard
+                        .resume_and_wait(std::time::Duration::from_secs(3))
+                        .is_ok()
+                {
+                    self.recording.store(true, Ordering::Release);
+                }
+                Response::Error(ErrorCode::TemporarilyUnavailable)
+            }
         }
     }
 }
@@ -289,10 +376,12 @@ fn map_history_error(error: HistoryClientError) -> ErrorCode {
             | HistoryError::SnapshotTooLarge { .. } => ErrorCode::CapacityBlocked,
             HistoryError::EntryTooLarge { .. }
             | HistoryError::EmptyText
+            | HistoryError::InvalidSnapshot
             | HistoryError::InvalidLimits
             | HistoryError::SearchQueryTooLarge { .. }
             | HistoryError::ResultLimitExceeded { .. } => ErrorCode::InvalidRequest,
             HistoryError::Sqlite(_)
+            | HistoryError::RestoreSqlite { .. }
             | HistoryError::Io(_)
             | HistoryError::UnsafePath(_)
             | HistoryError::JournalModeUnavailable
@@ -367,20 +456,6 @@ pub fn run_with_paths(
             }
         };
     let maintenance_control = scheduler.control();
-    let mut backup_worker = match BackupWorker::spawn(
-        BackupManager::new(backup_directory),
-        history.clone(),
-        config_directory.clone(),
-    ) {
-        Ok(worker) => worker,
-        Err(error) => {
-            scheduler.shutdown();
-            let _ = history.shutdown();
-            let _ = history_worker.join();
-            return Err(error.into());
-        }
-    };
-
     let (backend, clipboard) = match ClipboardBackend::connect_with_configuration(
         None,
         selection_name,
@@ -389,11 +464,28 @@ pub fn run_with_paths(
     ) {
         Ok(backend) => backend,
         Err(error) => {
-            backup_worker.shutdown();
             scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
             return Err(error);
+        }
+    };
+    let mut backup_worker = match BackupWorker::spawn(
+        BackupManager::new(backup_directory),
+        history.clone(),
+        config_directory.clone(),
+        clipboard.clone(),
+        maintenance_control.clone(),
+        settings.clone(),
+    ) {
+        Ok(worker) => worker,
+        Err(error) => {
+            drop(backend);
+            drop(clipboard);
+            scheduler.shutdown();
+            let _ = history.shutdown();
+            let _ = history_worker.join();
+            return Err(error.into());
         }
     };
     let shutdown_control = clipboard.clone();

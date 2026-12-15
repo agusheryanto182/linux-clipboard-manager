@@ -1,7 +1,8 @@
+use std::sync::mpsc::sync_channel;
 use std::thread;
 use std::time::Duration;
 
-use linux_clipboard_manager::clipboard::x11::X11EventWaker;
+use linux_clipboard_manager::clipboard::x11::{ClipboardCommand, ClipboardControl, X11EventWaker};
 use mio::{Events, Poll, Token};
 
 #[test]
@@ -21,4 +22,19 @@ fn mio_waker_releases_waiting_event_loop() {
     wake_thread.join().unwrap();
 
     assert!(events.iter().any(|event| event.token() == token));
+}
+
+#[test]
+fn pause_waits_for_x11_owner_acknowledgement() {
+    let poll = Poll::new().unwrap();
+    let waker = X11EventWaker::new(poll.registry(), Token(23)).unwrap();
+    let (sender, receiver) = sync_channel(2);
+    let control = ClipboardControl::new(sender, waker);
+    let pause = thread::spawn(move || control.pause_and_wait(Duration::from_secs(1)));
+
+    match receiver.recv_timeout(Duration::from_secs(1)).unwrap() {
+        ClipboardCommand::PauseWithAck(reply) => reply.send(()).unwrap(),
+        _ => panic!("expected a pause command with acknowledgement"),
+    }
+    assert!(pause.join().unwrap().is_ok());
 }

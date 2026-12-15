@@ -10,6 +10,7 @@ use crate::maintenance::limits::Limits;
 use super::{EntrySummary, HistoryError, HistoryStore};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(300);
 
 enum HistoryCommand {
     Capture(CaptureEvent),
@@ -51,6 +52,11 @@ enum HistoryCommand {
     },
     Snapshot {
         reply: SyncSender<Result<Vec<u8>, HistoryError>>,
+    },
+    RestoreSnapshot {
+        database: Vec<u8>,
+        limits: Limits,
+        reply: SyncSender<Result<u64, HistoryError>>,
     },
     Shutdown,
 }
@@ -195,7 +201,22 @@ impl HistoryClient {
     }
 
     pub fn snapshot_bytes(&self) -> Result<Vec<u8>, HistoryClientError> {
-        self.request(|reply| HistoryCommand::Snapshot { reply })
+        self.request_with_timeout(|reply| HistoryCommand::Snapshot { reply }, SNAPSHOT_TIMEOUT)
+    }
+
+    pub fn restore_snapshot(
+        &self,
+        database: Vec<u8>,
+        limits: Limits,
+    ) -> Result<u64, HistoryClientError> {
+        self.request_with_timeout(
+            |reply| HistoryCommand::RestoreSnapshot {
+                database,
+                limits,
+                reply,
+            },
+            SNAPSHOT_TIMEOUT,
+        )
     }
 
     pub fn last_maintenance_at(&self) -> Result<Option<i64>, HistoryClientError> {
@@ -212,12 +233,20 @@ impl HistoryClient {
         &self,
         make_command: impl FnOnce(SyncSender<Result<T, HistoryError>>) -> HistoryCommand,
     ) -> Result<T, HistoryClientError> {
+        self.request_with_timeout(make_command, QUERY_TIMEOUT)
+    }
+
+    fn request_with_timeout<T>(
+        &self,
+        make_command: impl FnOnce(SyncSender<Result<T, HistoryError>>) -> HistoryCommand,
+        timeout: Duration,
+    ) -> Result<T, HistoryClientError> {
         let (reply, response) = mpsc::sync_channel(1);
         self.sender
             .try_send(make_command(reply))
             .map_err(map_send_error)?;
         response
-            .recv_timeout(QUERY_TIMEOUT)
+            .recv_timeout(timeout)
             .map_err(map_receive_error)?
             .map_err(HistoryClientError::History)
     }
@@ -281,6 +310,13 @@ fn worker_loop(mut store: HistoryStore, receiver: Receiver<HistoryCommand>) {
             }
             HistoryCommand::Snapshot { reply } => {
                 let _ = reply.send(store.snapshot_bytes());
+            }
+            HistoryCommand::RestoreSnapshot {
+                database,
+                limits,
+                reply,
+            } => {
+                let _ = reply.send(store.restore_snapshot(&database, limits));
             }
             HistoryCommand::Shutdown => break,
         }

@@ -3,15 +3,16 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::sync_channel;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use age::secrecy::SecretString;
 use linux_clipboard_manager::backup::worker::BackupJobStatus;
 use linux_clipboard_manager::backup::writer::decrypt_backup_with_passphrase;
 use linux_clipboard_manager::backup::{BackupManager, BackupWorker};
+use linux_clipboard_manager::clipboard::transfer::CaptureEvent;
 use linux_clipboard_manager::clipboard::x11::{ClipboardCommand, ClipboardControl, X11EventWaker};
 use linux_clipboard_manager::config::paths::{ensure_config_directory, ensure_data_directory};
-use linux_clipboard_manager::config::settings::SettingsStore;
+use linux_clipboard_manager::config::settings::{AppSettings, SettingsStore};
 use linux_clipboard_manager::daemon::DaemonService;
 use linux_clipboard_manager::history::{HistoryClient, HistoryStore};
 use linux_clipboard_manager::ipc::client::request;
@@ -27,6 +28,13 @@ use tempfile::{TempDir, tempdir};
 
 const SENTINEL: &str = "synthetic encrypted-backup clipboard sentinel";
 
+fn current_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
 struct BackupService {
     _runtime_root: TempDir,
     config_home: TempDir,
@@ -37,7 +45,7 @@ struct BackupService {
     scheduler: MaintenanceScheduler,
     server: Option<JoinHandle<Result<(), ServerError>>>,
     worker: Option<JoinHandle<()>>,
-    _commands: std::sync::mpsc::Receiver<ClipboardCommand>,
+    clipboard_thread: Option<JoinHandle<()>>,
     _poll: Poll,
 }
 
@@ -53,27 +61,40 @@ impl BackupService {
         let data_directory = ensure_data_directory(&data_home.path().join("clipboard")).unwrap();
         let settings_store = SettingsStore::open(&config_directory).unwrap();
         let mut store = HistoryStore::open(&data_directory.join("history.db")).unwrap();
-        store.save_text(SENTINEL, 100).unwrap();
+        store.save_text(SENTINEL, current_time_ms()).unwrap();
         let (history, worker) = HistoryClient::spawn(store, 16).unwrap();
         let scheduler = MaintenanceScheduler::spawn(history.clone(), false).unwrap();
         let poll = Poll::new().unwrap();
         let waker = X11EventWaker::new(poll.registry(), Token(93)).unwrap();
         let (sender, commands) = sync_channel(16);
+        let clipboard_thread = thread::spawn(move || {
+            while let Ok(command) = commands.recv() {
+                match command {
+                    ClipboardCommand::PauseWithAck(reply)
+                    | ClipboardCommand::ResumeWithAck(reply) => {
+                        let _ = reply.send(());
+                    }
+                    ClipboardCommand::Shutdown => break,
+                    _ => {}
+                }
+            }
+        });
         let clipboard = ClipboardControl::new(sender, waker);
+        let settings = settings_store.load_or_default().unwrap();
         let backup_worker = BackupWorker::spawn(
             BackupManager::new(backup_directory.path().to_path_buf()),
             history.clone(),
             config_directory.clone(),
+            clipboard.clone(),
+            scheduler.control(),
+            settings.clone(),
         )
         .unwrap();
         let service = DaemonService::new_with_scheduler(
             history.clone(),
             clipboard,
             settings_store,
-            SettingsStore::open(&config_directory)
-                .unwrap()
-                .load_or_default()
-                .unwrap(),
+            settings,
             Instant::now(),
             scheduler.control(),
         )
@@ -97,7 +118,7 @@ impl BackupService {
             scheduler,
             server: Some(server),
             worker: Some(worker),
-            _commands: commands,
+            clipboard_thread: Some(clipboard_thread),
             _poll: poll,
         }
     }
@@ -124,6 +145,9 @@ impl BackupService {
         if let Some(worker) = self.worker.take() {
             worker.join().unwrap();
         }
+        if let Some(clipboard_thread) = self.clipboard_thread.take() {
+            clipboard_thread.join().unwrap();
+        }
     }
 }
 
@@ -139,6 +163,24 @@ fn private_tempdir() -> TempDir {
     let directory = tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     directory
+}
+
+fn wait_for_job(service: &BackupService, job_id: u64) -> BackupJobStatus {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match service.request(Request::BackupStatus { job_id }) {
+            Response::BackupStatus {
+                job_id: returned_id,
+                status,
+            } if returned_id == job_id => match status {
+                BackupJobStatus::Running => {}
+                status => return status,
+            },
+            response => panic!("unexpected backup job status: {response:?}"),
+        }
+        assert!(Instant::now() < deadline, "backup job did not finish");
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[test]
@@ -219,5 +261,75 @@ fn passphrase_backup_round_trips_over_private_ipc() {
             .join("clipboard/history.db")
             .exists()
     );
+    service.shutdown();
+}
+
+#[test]
+fn restore_job_pauses_and_resumes_after_complete() {
+    let mut service = BackupService::start();
+    let passphrase = "synthetic passphrase for daemon restore";
+    let current_time = current_time_ms();
+    let job_id = match service.request(Request::CreateBackup {
+        passphrase: Some(IpcSecret::new(passphrase.to_owned())),
+    }) {
+        Response::BackupStarted { job_id } => job_id,
+        response => panic!("unexpected backup response: {response:?}"),
+    };
+    let backup = match wait_for_job(&service, job_id) {
+        BackupJobStatus::BackupCreated(receipt) => receipt.file_name,
+        status => panic!("unexpected create status: {status:?}"),
+    };
+    service
+        .history
+        .try_capture(CaptureEvent {
+            owner: 321,
+            observed_at: current_time,
+            generation: 1,
+            text: "current synthetic item".to_owned(),
+        })
+        .unwrap();
+    service.history.page(0, 10).unwrap();
+    let changed_settings = AppSettings {
+        global_shortcut: "Super+Ctrl+M".to_owned(),
+        ..AppSettings::default()
+    };
+    assert!(matches!(
+        service.request(Request::UpdateSettings {
+            settings: changed_settings
+        }),
+        Response::Settings(_)
+    ));
+
+    let restore_id = match service.request(Request::RestoreBackup {
+        file_name: backup,
+        passphrase: Some(IpcSecret::new(passphrase.to_owned())),
+        confirmed: true,
+    }) {
+        Response::BackupStarted { job_id } => job_id,
+        response => panic!("unexpected restore response: {response:?}"),
+    };
+    let report = match wait_for_job(&service, restore_id) {
+        BackupJobStatus::Restored(report) => report,
+        status => panic!("unexpected restore status: {status:?}"),
+    };
+
+    assert!(report.runtime_controls_applied);
+    assert_eq!(service.history.page(0, 10).unwrap().len(), 1);
+    assert_eq!(
+        service.request(Request::GetSettings),
+        Response::Settings(AppSettings::default())
+    );
+    assert!(
+        service
+            .backup_directory
+            .path()
+            .join(&report.recovery_backup)
+            .is_file()
+    );
+    assert!(matches!(
+        service.request(Request::Status),
+        Response::Status(status)
+            if status.capture == linux_clipboard_manager::ipc::protocol::CaptureState::Recording
+    ));
     service.shutdown();
 }

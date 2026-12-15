@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use linux_clipboard_manager::backup::{BackupInfo, BackupJobStatus, RestoreReport};
 use linux_clipboard_manager::config::settings::AppSettings;
 use linux_clipboard_manager::gui::results::{SearchResults, UiResult};
 use linux_clipboard_manager::gui::worker::{
@@ -13,7 +14,7 @@ use linux_clipboard_manager::gui::worker::{
 use linux_clipboard_manager::history::EntrySummary;
 use linux_clipboard_manager::ipc::client::request;
 use linux_clipboard_manager::ipc::protocol::{
-    PROTOCOL_VERSION, Request, RequestEnvelope, Response,
+    IpcSecret, PROTOCOL_VERSION, Request, RequestEnvelope, Response,
 };
 use linux_clipboard_manager::ipc::server::{
     ServerError, bind_daemon_socket, ensure_runtime_directory, serve_with_handler,
@@ -198,6 +199,27 @@ fn start_ipc_fixture() -> (
                 Request::Restore { .. } => return Ok(Response::Ack),
                 Request::GetSettings => return Ok(Response::Settings(AppSettings::default())),
                 Request::UpdateSettings { settings } => return Ok(Response::Settings(settings)),
+                Request::ListBackups => {
+                    return Ok(Response::Backups(vec![BackupInfo {
+                        file_name: "backup-123.age".to_owned(),
+                        bytes: 456,
+                        created_at: 123,
+                    }]));
+                }
+                Request::RestoreBackup { .. } => {
+                    return Ok(Response::BackupStarted { job_id: 17 });
+                }
+                Request::BackupStatus { job_id: 17 } => {
+                    return Ok(Response::BackupStatus {
+                        job_id: 17,
+                        status: BackupJobStatus::Restored(RestoreReport {
+                            restored_entries: 4,
+                            recovery_backup: "backup-456.age".to_owned(),
+                            settings: AppSettings::default(),
+                            runtime_controls_applied: true,
+                        }),
+                    });
+                }
                 _ => {
                     return Ok(Response::Error(
                         linux_clipboard_manager::ipc::protocol::ErrorCode::InvalidRequest,
@@ -427,6 +449,84 @@ fn action_worker_loads_and_updates_settings() {
     };
 
     assert_eq!(updated, Ok(UiActionResponse::Settings(settings)));
+    worker.shutdown();
+    let shutdown = request(
+        &socket_path,
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request: Request::Shutdown,
+        },
+    )
+    .unwrap();
+    assert_eq!(shutdown.response, Response::Pong);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn backup_actions_list_start_and_poll_restore() {
+    let (_runtime_root, socket_path, server) = start_ipc_fixture();
+    let mut worker = GuiWorker::spawn(socket_path.clone()).unwrap();
+    let mut list = worker.submit_action(UiAction::ListBackups).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let listed = loop {
+        if let Some(result) = list.try_take_result() {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "backup list request did not complete"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        listed,
+        Ok(UiActionResponse::Backups(vec![BackupInfo {
+            file_name: "backup-123.age".to_owned(),
+            bytes: 456,
+            created_at: 123,
+        }]))
+    );
+
+    let mut start = worker
+        .submit_action(UiAction::RestoreBackup {
+            file_name: "backup-123.age".to_owned(),
+            passphrase: Some(IpcSecret::new("synthetic restore passphrase".to_owned())),
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let started = loop {
+        if let Some(result) = start.try_take_result() {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "restore request did not start");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(started, Ok(UiActionResponse::BackupStarted { job_id: 17 }));
+
+    let mut status = worker
+        .submit_action(UiAction::BackupStatus { job_id: 17 })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let restored = loop {
+        if let Some(result) = status.try_take_result() {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "restore status did not complete");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        restored,
+        Ok(UiActionResponse::BackupStatus {
+            job_id: 17,
+            status: BackupJobStatus::Restored(RestoreReport {
+                restored_entries: 4,
+                recovery_backup: "backup-456.age".to_owned(),
+                settings: AppSettings::default(),
+                runtime_controls_applied: true,
+            })
+        })
+    );
+
     worker.shutdown();
     let shutdown = request(
         &socket_path,

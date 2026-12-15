@@ -5,10 +5,13 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+use crate::backup::{BackupInfo, BackupJobStatus};
 use crate::config::settings::AppSettings;
 use crate::history::EntrySummary;
 use crate::ipc::client::request;
-use crate::ipc::protocol::{CaptureState, PROTOCOL_VERSION, Request, RequestEnvelope, Response};
+use crate::ipc::protocol::{
+    CaptureState, IpcSecret, PROTOCOL_VERSION, Request, RequestEnvelope, Response,
+};
 use crate::maintenance::limits::{MAX_PAGE_SIZE, MAX_SEARCH_QUERY_BYTES};
 
 use super::results::UiResult;
@@ -25,15 +28,34 @@ pub struct UiQuery {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UiAction {
-    GetText { id: i64 },
-    Restore { id: i64 },
-    Pin { id: i64, pinned: bool },
-    Delete { id: i64 },
+    GetText {
+        id: i64,
+    },
+    Restore {
+        id: i64,
+    },
+    Pin {
+        id: i64,
+        pinned: bool,
+    },
+    Delete {
+        id: i64,
+    },
     Pause,
     Resume,
     Status,
     GetSettings,
-    UpdateSettings { settings: AppSettings },
+    UpdateSettings {
+        settings: AppSettings,
+    },
+    ListBackups,
+    RestoreBackup {
+        file_name: String,
+        passphrase: Option<IpcSecret>,
+    },
+    BackupStatus {
+        job_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,6 +65,14 @@ pub enum UiActionResponse {
     Changed(bool),
     Recording(CaptureState),
     Settings(AppSettings),
+    Backups(Vec<BackupInfo>),
+    BackupStarted {
+        job_id: u64,
+    },
+    BackupStatus {
+        job_id: u64,
+        status: BackupJobStatus,
+    },
 }
 
 struct ActionJob {
@@ -407,14 +437,15 @@ fn execute_action(socket_path: &Path, action: &UiAction) -> Result<UiActionRespo
         Response::Changed(changed) => Ok(UiActionResponse::Changed(changed)),
         Response::Status(status) => Ok(UiActionResponse::Recording(status.capture)),
         Response::Settings(settings) => Ok(UiActionResponse::Settings(settings)),
+        Response::Backups(backups) => Ok(UiActionResponse::Backups(backups)),
+        Response::BackupStarted { job_id } => Ok(UiActionResponse::BackupStarted { job_id }),
+        Response::BackupStatus { job_id, status } => {
+            Ok(UiActionResponse::BackupStatus { job_id, status })
+        }
         Response::Error(code) => Err(format!("clipboard daemon error: {code:?}")),
-        Response::Entries(_)
-        | Response::Maintenance(_)
-        | Response::Storage(_)
-        | Response::Backups(_)
-        | Response::BackupStarted { .. }
-        | Response::BackupStatus { .. }
-        | Response::Pong => Err("unexpected clipboard daemon action response".to_owned()),
+        Response::Entries(_) | Response::Maintenance(_) | Response::Storage(_) | Response::Pong => {
+            Err("unexpected clipboard daemon action response".to_owned())
+        }
     }
 }
 
@@ -434,5 +465,15 @@ fn request_for_action(action: &UiAction) -> Request {
         UiAction::UpdateSettings { settings } => Request::UpdateSettings {
             settings: settings.clone(),
         },
+        UiAction::ListBackups => Request::ListBackups,
+        UiAction::RestoreBackup {
+            file_name,
+            passphrase,
+        } => Request::RestoreBackup {
+            file_name: file_name.clone(),
+            passphrase: passphrase.clone(),
+            confirmed: true,
+        },
+        UiAction::BackupStatus { job_id } => Request::BackupStatus { job_id: *job_id },
     }
 }

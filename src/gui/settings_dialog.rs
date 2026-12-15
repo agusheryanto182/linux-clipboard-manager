@@ -1,11 +1,14 @@
 use gtk4::prelude::*;
 
+use linux_clipboard_manager::backup::BackupInfo;
 use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::gui::settings::SettingsForm;
+use linux_clipboard_manager::ipc::protocol::IpcSecret;
 
 pub struct SettingsDialog {
     pub window: gtk4::ApplicationWindow,
     pub save_button: gtk4::Button,
+    pub restore_button: gtk4::Button,
     shortcut: gtk4::Entry,
     automatic_startup: gtk4::CheckButton,
     recording_enabled: gtk4::CheckButton,
@@ -109,11 +112,14 @@ impl SettingsDialog {
         save_button.add_css_class("recording-control");
         save_button.set_sensitive(false);
         content.append(&save_button);
+        let restore_button = gtk4::Button::with_label("List or restore backups…");
+        content.append(&restore_button);
         window.set_child(Some(&content));
 
         Self {
             window,
             save_button,
+            restore_button,
             shortcut,
             automatic_startup,
             recording_enabled,
@@ -199,6 +205,141 @@ impl SettingsDialog {
 
     pub fn set_save_enabled(&self, enabled: bool) {
         self.save_button.set_sensitive(enabled);
+    }
+}
+
+pub struct BackupRestoreDialog {
+    pub window: gtk4::ApplicationWindow,
+    pub restore_button: gtk4::Button,
+    list: gtk4::ListBox,
+    passphrase: gtk4::PasswordEntry,
+    confirm: gtk4::CheckButton,
+    status: gtk4::Label,
+}
+
+impl BackupRestoreDialog {
+    pub fn new(application: &gtk4::Application, parent: &gtk4::ApplicationWindow) -> Self {
+        let window = gtk4::ApplicationWindow::builder()
+            .application(application)
+            .transient_for(parent)
+            .modal(true)
+            .title("Restore Clipboard Backup")
+            .default_width(480)
+            .default_height(420)
+            .resizable(true)
+            .build();
+        window.add_css_class("clipboard-window");
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_top(16);
+        content.set_margin_bottom(16);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+        content.append(&gtk4::Label::new(Some(
+            "Restoring replaces current history and settings. A recovery backup is created first.",
+        )));
+        let list = gtk4::ListBox::new();
+        list.set_selection_mode(gtk4::SelectionMode::Single);
+        list.set_placeholder(Some(&gtk4::Label::new(Some("No local backups found"))));
+        let scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .child(&list)
+            .build();
+        content.append(&scroll);
+        let passphrase = gtk4::PasswordEntry::new();
+        passphrase.set_placeholder_text(Some("Optional age scrypt passphrase"));
+        passphrase.set_tooltip_text(Some(
+            "Leave blank to use the Secret Service identity. The value is not saved.",
+        ));
+        content.append(&passphrase);
+        let confirm = gtk4::CheckButton::with_label(
+            "I understand this replaces current history and settings",
+        );
+        content.append(&confirm);
+        let status = gtk4::Label::new(Some("Backup listing has not been loaded."));
+        status.set_xalign(0.0);
+        content.append(&status);
+        let restore_button = gtk4::Button::with_label("Restore selected backup");
+        restore_button.set_sensitive(false);
+        restore_button.add_css_class("recording-control");
+        content.append(&restore_button);
+        window.set_child(Some(&content));
+
+        let list_weak = list.downgrade();
+        let button_weak = restore_button.downgrade();
+        confirm.connect_toggled(move |confirm| {
+            let selected = list_weak
+                .upgrade()
+                .is_some_and(|list| list.selected_row().is_some());
+            if let Some(button) = button_weak.upgrade() {
+                button.set_sensitive(confirm.is_active() && selected);
+            }
+        });
+        let confirm_weak = confirm.downgrade();
+        let button_weak = restore_button.downgrade();
+        list.connect_row_selected(move |_, row| {
+            let confirmed = confirm_weak
+                .upgrade()
+                .is_some_and(|confirm| confirm.is_active());
+            if let Some(button) = button_weak.upgrade() {
+                button.set_sensitive(confirmed && row.is_some());
+            }
+        });
+
+        Self {
+            window,
+            restore_button,
+            list,
+            passphrase,
+            confirm,
+            status,
+        }
+    }
+
+    pub fn set_backups(&self, backups: &[BackupInfo]) {
+        while let Some(row) = self.list.row_at_index(0) {
+            self.list.remove(&row);
+        }
+        for backup in backups {
+            let row = gtk4::ListBoxRow::new();
+            row.set_widget_name(&backup.file_name);
+            let label = gtk4::Label::new(Some(&format!(
+                "{} — {} bytes — {}",
+                backup.file_name, backup.bytes, backup.created_at
+            )));
+            label.set_xalign(0.0);
+            row.set_child(Some(&label));
+            self.list.append(&row);
+        }
+        self.set_status(&format!("{} local backup(s) found", backups.len()));
+    }
+
+    pub fn selected_file_name(&self) -> Option<String> {
+        self.list
+            .selected_row()
+            .map(|row| row.widget_name().to_string())
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        self.confirm.is_active()
+    }
+
+    pub fn passphrase(&self) -> Option<IpcSecret> {
+        let value = self.passphrase.text().to_string();
+        (!value.is_empty()).then(|| IpcSecret::new(value))
+    }
+
+    pub fn clear_passphrase(&self) {
+        self.passphrase.set_text("");
+    }
+
+    pub fn set_status(&self, message: &str) {
+        self.status.set_text(message);
+    }
+
+    pub fn set_restore_enabled(&self, enabled: bool) {
+        let confirmed = self.confirm.is_active() && self.list.selected_row().is_some();
+        self.restore_button.set_sensitive(enabled && confirmed);
     }
 }
 

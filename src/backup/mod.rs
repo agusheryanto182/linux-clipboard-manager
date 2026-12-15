@@ -1,14 +1,18 @@
 pub mod format;
 pub mod keys;
 pub mod manager;
+pub mod restore;
 pub mod worker;
 pub mod writer;
 
 pub use manager::{BackupInfo, BackupManager, BackupReceipt, RotationReport};
+pub use restore::{BackupCredentials, RestoreReport};
 pub use worker::{BackupJobStatus, BackupWorker};
 
 use std::io;
 use std::path::PathBuf;
+
+use crate::history::HistoryClientError;
 
 #[derive(Debug)]
 pub enum BackupError {
@@ -18,15 +22,26 @@ pub enum BackupError {
     InvalidFormat,
     UnsupportedFormat(u16),
     UnsupportedSchema(i64),
-    SnapshotTooLarge { bytes: u64, max: usize },
+    SnapshotTooLarge {
+        bytes: u64,
+        max: usize,
+    },
     IntegrityMismatch,
+    NotFound,
+    RollbackFailed,
     WeakPassphrase,
-    History(String),
+    History(HistoryClientError),
+    RestoreStage {
+        stage: &'static str,
+        source: Box<BackupError>,
+    },
     Settings(String),
     UnsafeDirectory(PathBuf),
     TargetExists(PathBuf),
     KeyStore(String),
-    TooManyFiles { max: usize },
+    TooManyFiles {
+        max: usize,
+    },
 }
 
 impl std::fmt::Display for BackupError {
@@ -52,10 +67,17 @@ impl std::fmt::Display for BackupError {
                 )
             }
             Self::IntegrityMismatch => formatter.write_str("backup integrity verification failed"),
+            Self::NotFound => formatter.write_str("backup file was not found"),
+            Self::RollbackFailed => {
+                formatter.write_str("restore failed and rollback could not complete")
+            }
             Self::WeakPassphrase => {
                 formatter.write_str("manual backup passphrase must be at least 12 bytes")
             }
             Self::History(_) => formatter.write_str("cannot snapshot clipboard history"),
+            Self::RestoreStage { stage, .. } => {
+                write!(formatter, "backup restore failed during {stage}")
+            }
             Self::Settings(_) => formatter.write_str("cannot serialize application settings"),
             Self::UnsafeDirectory(path) => {
                 write!(
@@ -83,6 +105,8 @@ impl std::error::Error for BackupError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::History(error) => Some(error),
+            Self::RestoreStage { source, .. } => Some(source.as_ref()),
             Self::Metadata(error) => Some(error),
             _ => None,
         }
