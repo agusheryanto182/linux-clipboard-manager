@@ -8,37 +8,36 @@ use std::path::{Path, PathBuf};
 const APP_DIRECTORY_MODE: u32 = 0o700;
 
 #[derive(Debug)]
-pub enum DataPathError {
+pub enum XdgPathError {
     MissingHome,
     RelativePath(PathBuf),
     UnsafePath(PathBuf),
     Io(io::Error),
 }
 
-impl std::fmt::Display for DataPathError {
+pub type DataPathError = XdgPathError;
+pub type ConfigPathError = XdgPathError;
+
+impl std::fmt::Display for XdgPathError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingHome => formatter.write_str("HOME is not set for the XDG data fallback"),
+            Self::MissingHome => formatter.write_str("HOME is not set for the XDG fallback"),
             Self::RelativePath(path) => {
-                write!(
-                    formatter,
-                    "XDG data path must be absolute: {}",
-                    path.display()
-                )
+                write!(formatter, "XDG path must be absolute: {}", path.display())
             }
             Self::UnsafePath(path) => {
                 write!(
                     formatter,
-                    "refusing unsafe clipboard data directory: {}",
+                    "refusing unsafe application directory: {}",
                     path.display()
                 )
             }
-            Self::Io(_) => formatter.write_str("clipboard data directory operation failed"),
+            Self::Io(_) => formatter.write_str("application directory operation failed"),
         }
     }
 }
 
-impl std::error::Error for DataPathError {
+impl std::error::Error for XdgPathError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -47,7 +46,7 @@ impl std::error::Error for DataPathError {
     }
 }
 
-impl From<io::Error> for DataPathError {
+impl From<io::Error> for XdgPathError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -57,17 +56,40 @@ pub fn resolve_data_directory(
     xdg_data_home: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<PathBuf, DataPathError> {
-    let data_home = match xdg_data_home {
-        Some(path) => path.to_path_buf(),
-        None => home.ok_or(DataPathError::MissingHome)?.join(".local/share"),
-    };
-    if !data_home.is_absolute() {
-        return Err(DataPathError::RelativePath(data_home));
-    }
-    Ok(data_home.join("clipboard"))
+    resolve_xdg_directory(xdg_data_home, home, ".local/share")
+}
+
+pub fn resolve_config_directory(
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf, ConfigPathError> {
+    resolve_xdg_directory(xdg_config_home, home, ".config")
 }
 
 pub fn ensure_data_directory(app_directory: &Path) -> Result<PathBuf, DataPathError> {
+    ensure_private_app_directory(app_directory)
+}
+
+pub fn ensure_config_directory(app_directory: &Path) -> Result<PathBuf, ConfigPathError> {
+    ensure_private_app_directory(app_directory)
+}
+
+fn resolve_xdg_directory(
+    xdg_home: Option<&Path>,
+    home: Option<&Path>,
+    fallback: &str,
+) -> Result<PathBuf, XdgPathError> {
+    let base = match xdg_home {
+        Some(path) => path.to_path_buf(),
+        None => home.ok_or(XdgPathError::MissingHome)?.join(fallback),
+    };
+    if !base.is_absolute() {
+        return Err(XdgPathError::RelativePath(base));
+    }
+    Ok(base.join("clipboard"))
+}
+
+fn ensure_private_app_directory(app_directory: &Path) -> Result<PathBuf, DataPathError> {
     if !app_directory.is_absolute() {
         return Err(DataPathError::RelativePath(app_directory.to_path_buf()));
     }

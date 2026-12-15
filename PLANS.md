@@ -244,3 +244,65 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 3: Implement the bounded action queue and IPC mapping, row actions, full preview fetched by ID, keyboard controller, recording indicator, pause/resume action, and compact shortcut/settings-access popover.** Keep detailed settings editing for Phase 3.
 - [ ] **Step 4: Manually verify keyboard flow and focus restoration on GNOME/X11 with synthetic history, including long Unicode/multiline preview and delete confirmation; never use real clipboard contents as fixtures.** Not performed in this session: `xdotool` is unavailable and was not installed, and no key events were injected into an unverified active window. The custom popup probe remains available for a human-run check.
 - [x] **Step 5: Run the full Rust quality gates and commit** with message `feat: add keyboard clipboard history actions` plus Junie trailer. Record cold/warm GUI launch and RSS/PSS measurements in Phase 5, not as Task 10 acceptance.
+
+## Phase 3 plan: Settings and desktop integration
+
+**Goal:** Persist privacy and resource settings, apply safe changes to the running daemon, and provide native desktop/startup integration without silently changing GNOME or enabling a service.
+
+**Architecture:** Add one validated XDG TOML settings store. Route settings through the existing bounded IPC and history worker; apply history-limit changes transactionally. Keep the systemd user unit and desktop entry as package artifacts, but leave shortcut assignment and service enablement as explicit user actions.
+
+**Tech Stack:** `toml` 1.2.3 (MIT OR Apache-2.0, Rust 1.85 MSRV), existing `serde`, standard-library filesystem/atomic rename, existing clap/Unix IPC/systemd unit. No keyring credentials are persisted in TOML.
+
+**Defaults:** Shortcut `Super+Shift+V`; automatic startup off until the user enables the packaged unit; recording on; 10,000 rows; 256 KiB/item; 50 MiB logical history bytes; 30-day unpinned retention; cleaning on; automatic backup off until secure key setup; daily frequency; 3 retained; 150 MiB backup target; theme Mocha; empty exclusions.
+
+### Phase 3 Global Constraints
+
+- Never write dconf, register a GNOME custom shortcut, enable a user service, or install packages in tests/development. Provide manual instructions and collision checks only.
+- Config files/directories stay XDG-local and user-only (`0600`/`0700`); atomic replacement must preserve the prior valid file on write failure.
+- Reject malformed/unknown/invalid settings; do not silently reset corrupted configuration. Never store clipboard text, encryption keys, or passphrases in settings.
+- A limit reduction that cannot be met without removing pinned entries fails atomically and reports the pin conflict. Recording/pause remains accessible while paused.
+
+### Task 11: Validated XDG settings store
+
+**Files:** Create `src/config/settings.rs` and `tests/settings.rs`; modify `src/config/{mod.rs,paths.rs}`, `Cargo.toml`, `Cargo.lock`, and `ARCHITECTURE.md`.
+
+**Interfaces:**
+- Produces `AppSettings { global_shortcut: String, automatic_startup: bool, recording_enabled: bool, max_history_entries: u32, max_entry_bytes: usize, max_history_bytes: u64, retention_days: u16, automatic_cleaning: bool, automatic_backup: bool, backup_frequency_days: u16, backup_retention: u8, backup_storage_bytes: u64, backup_location: Option<PathBuf>, excluded_applications: Vec<String>, theme: ThemePreference }` with `#[serde(default, deny_unknown_fields)]`.
+- Defaults: `Super+Shift+V`, automatic-startup preference off until the user opts in, recording/cleaning true, 10,000 entries, 256 KiB/item, 50 MiB logical history, 30 days, automatic backup false, 1-day schedule, 3 retained, 150 MiB backup target, default backup path from XDG data, no exclusions, Mocha theme.
+- Produces `resolve_config_directory(xdg_config_home, home)`, `ensure_config_directory(path)`, `SettingsStore::open(config_directory)`, `load_or_default()`, `save_atomic(settings)`, and `AppSettings::validate()`.
+- Missing config returns in-memory defaults and is not written until user change; corrupt, unknown, symlink, ownership, or mode errors never overwrite the existing config.
+
+- [x] **Step 1: Write failing tests** `defaults_match_goal_values`, `rejects_zero_or_oversized_limits`, `rejects_unknown_fields`, `loads_existing_toml`, `writes_mode_0600`, `config_directory_is_0700`, `writes_atomically_and_reloads`, and `corrupt_file_is_preserved` with private temporary XDG directories.
+- [x] **Step 2: Run `cargo test --locked --test settings`** and confirm the missing settings API fails before implementation.
+- [x] **Step 3: Add the pinned TOML dependency and implement validated serialization plus same-directory temporary write/fsync/rename.** Restrict temporary file permissions and remove only the temporary file created by this operation on failure.
+- [x] **Step 4: Run settings tests and Rust quality gates;** inspect file/dir modes and verify a failed write leaves the prior config intact.
+- [x] **Step 5: Commit** with message `feat: add private TOML settings store` plus Junie trailer.
+
+### Task 12: Live settings IPC and CLI/UI configuration
+
+**Files:** Modify `src/history/{store.rs,worker.rs}`, `src/daemon.rs`, `src/ipc/protocol.rs`, `src/bin/clipboard.rs`, and `src/gui/{worker.rs,window.rs}`; add `tests/settings_ipc.rs`.
+
+**Interfaces:**
+- Extend V1 with `GetSettings` and validated `UpdateSettings { settings: AppSettings }`; return the active settings without clipboard content.
+- Produces `HistoryStore::update_limits(limits: Limits) -> Result<(), HistoryError>` that transactionally evicts eligible unpinned rows or leaves the old limits/data unchanged when pins block the update.
+- Produces `clipboard config show` and focused `clipboard config set` options, plus GUI controls for shortcut/theme/recording/history limits/cleaning/startup preference and backup/privacy settings as fields become supported.
+- `automatic_backup` remains false until the secure backup setup task; startup is a persisted preference only until manual service enablement.
+
+- [ ] **Step 1: Write failing tests** `settings_get_returns_defaults`, `valid_update_persists_across_restart`, `invalid_update_keeps_previous_file`, `lowered_limits_apply_without_restart`, `pinned_conflict_preserves_old_limits`, and `config_cli_prints_no_clipboard_text`.
+- [ ] **Step 2: Run the settings IPC/worker/CLI tests red** before wiring updates.
+- [ ] **Step 3: Route validated updates through the worker;** update limits atomically and update recording/UI status only after the backend command is accepted. Keep IPC requests bounded and no-restart where practical.
+- [ ] **Step 4: Run all tests and verify settings across a daemon restart with temporary XDG paths;** do not enable the user service or modify GNOME settings.
+- [ ] **Step 5: Commit** with message `feat: apply settings through daemon IPC` plus Junie trailer.
+
+### Task 13: Manual desktop/startup integration artifacts
+
+**Files:** Add or update `packaging/desktop/clipboard.desktop`, `packaging/systemd/clipboardd.service`, `docs/desktop-integration.md`, and `README.md`.
+
+**Interfaces:**
+- Desktop entry invokes `clipboard toggle`; systemd unit runs the GTK-free `clipboardd` after `graphical-session.target` with user-only runtime permissions and orderly stop.
+- Manual instructions check for shortcut conflicts and explain assigning `Super+Shift+V` in GNOME Settings, enabling/disabling the user unit, and data-preserving uninstall. No command in the app silently performs these desktop writes.
+
+- [ ] **Step 1: Write file/metadata tests** for desktop `Exec`, service targets/umask/ExecStart/ExecStop, and manual instructions naming the configured executable.
+- [ ] **Step 2: Run static tests and `systemd-analyze verify`** where package binaries can be resolved; document the expected pre-install limitation otherwise.
+- [ ] **Step 3: Update desktop metadata/unit/manual setup instructions** without running `systemctl enable`, changing dconf, or installing the files into user/system directories.
+- [ ] **Step 4: Run quality gates and commit** with message `docs: add manual GNOME desktop integration` plus Junie trailer.

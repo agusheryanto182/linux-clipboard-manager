@@ -16,7 +16,7 @@ GTK4 runtime/development packages `4.8.3+ds-2+deb12u1` are installed (`gtk4.pc` 
 | Database | system SQLite 3.40.1 + `rusqlite` 0.39.0 | FTS5 trigram query, online backup to an in-memory connection, and snapshot serialization passed. `rusqlite` 0.40.x requires unstable `cfg_select` on stable Rust 1.94.1; 0.44.0 requires SQLite 3.45.3+. Verify substring/Unicode semantics and audit the optional serialization feature before product use. |
 | Compression/encryption | `zstd` 0.14.5 (system libzstd 1.5.4) + `age` 0.12.1 | Synthetic round trips passed; an incorrect age identity was rejected. Verify streaming, recovery-key export/import, corruption, interruption, licenses, and advisories. |
 | Keyring | GNOME Secret Service; Rust `keyring` candidate | Service is active. No entry was accessed; implementation and isolated CRUD/locked-keyring tests remain. |
-| CLI/config/logging | `clap`, `serde`/TOML, `tracing` candidates | Add only where needed; dependency/feature/license audit precedes adoption. |
+| CLI/config/logging | `clap`, `serde`, `toml` 1.2.3; `tracing` candidate | TOML 1.2.3 is MIT/Apache-2.0 with Rust 1.85 MSRV; its XDG settings store validates known fields, rejects unsafe files, and writes atomically with `0600` mode. `tracing` remains deferred until daemon diagnostics need it. |
 | IPC | standard-library Unix domain sockets, bounded length-prefixed JSON | No async runtime. Phase 1 defines the stable contract before UI work. |
 | Service | systemd user service | The live graphical session exports X11 variables. Unit startup/restart is not yet tested and no unit has been enabled. |
 
@@ -32,6 +32,8 @@ Use one Cargo package, a shared Rust library, and two binaries:
 The current GNOME binding for `<Super>v` and `<Super>m` is the notification tray. Read-only inspection found `<Super><Shift>v` unused by GNOME Shell and all 11 configured GNOME custom bindings, so it is the target default. This is not a guarantee for other users: recheck bindings and present a collision warning. Never write dconf or replace a desktop binding without explicit user approval; installation/setup instructions remain manual.
 
 For UI search, `GuiWorker` uses one background thread, a `Mutex`/`Condvar` latest-query mailbox, and one result slot; fast typing replaces the pending query, and generation IDs discard stale replies. The GTK thread polls that slot at 25 ms only while the popup is open and performs no socket I/O. Empty search requests a page; nonempty search requests FTS5; both are bounded to 100 summaries with 512-byte previews. A release search over 10,000 synthetic rows returned 20 results in 10,877 µs on this host (one measurement, not a guarantee).
+
+Settings live at `$XDG_CONFIG_HOME/clipboard/config.toml` (fallback `$HOME/.config/clipboard/config.toml`) in a `0700` app directory and `0600` file. Missing settings return defaults without creating a file; unknown/corrupt or unsafe files are rejected and preserved. Writes use a private same-directory temporary file, fsync, atomic rename, and directory fsync. Automatic startup defaults off and automatic backup stays off until secure key setup; the program does not write GNOME shortcut settings or enable services.
 
 ## Phase 1 IPC contract and daemon lifecycle
 

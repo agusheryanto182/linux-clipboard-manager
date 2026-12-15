@@ -31,6 +31,7 @@ rusqlite = { version = "=0.39.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "=0.10.9"
+toml = "=1.2.3"
 x11rb = { version = "=0.14.0", features = ["xfixes"] }
 
 [dev-dependencies]

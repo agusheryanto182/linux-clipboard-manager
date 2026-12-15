@@ -37,10 +37,11 @@
 | Phase 2 Task 8: GTK application shell and floating popup | Complete; all tests, toggle probe, and quality gates pass |
 | Phase 2 Task 9: Bounded asynchronous history/search model | Complete; tests, benchmark, and release build pass |
 | Phase 2 Task 10: Keyboard actions, previews, and privacy controls | Implemented; automated tests and release build pass; desktop keyboard validation pending |
+| Phase 3 Task 11: Validated XDG settings store | Complete; all settings tests and quality gates pass |
 
 ## Next actions
 
-1. Begin Phase 3 with manually assigned GNOME shortcut and desktop startup/configuration integration.
+1. Begin Phase 3 Task 12 with live settings IPC and CLI/UI configuration.
 
 ## Phase 1 Task 1 verification
 
@@ -105,3 +106,10 @@
 - All 94 tests, formatting, Clippy, and release build pass. The synthetic toggle probe opens seeded pinned/recent/long-text history and confirms daemon independence.
 - Desktop key injection and manual keyboard/focus-restoration acceptance remain unverified because `xdotool` is unavailable; no package was installed and no real clipboard was accessed.
 - Test-first deviation: most Task 10 action/paging tests first ran after implementation; this is recorded rather than presented as red/green.
+
+## Phase 3 Task 11 verification
+
+- 14 settings tests pass for defaults, validation, XDG fallback, private directory/file modes, atomic persistence, unknown/corrupt config, and symlink protection.
+- The full 108-test suite, formatting, Clippy, locked release build, and diff checks pass. Release `clipboardd` links SQLite/libc without GTK; GTK remains isolated to `clipboard`.
+- No settings were written under the real user's XDG directories, no service was enabled, and no desktop shortcut was changed.
+- Test-first red: `cargo test --locked --test settings` failed before `SettingsStore`/`AppSettings` existed; the settings-specific suite now passes.
