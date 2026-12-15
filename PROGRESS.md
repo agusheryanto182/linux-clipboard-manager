@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–9 are complete: the project has a headless daemon, private XDG SQLite history/search/quotas, an XFixes/Mio backend wired to IPC, a native GTK popup, and an asynchronous bounded search worker. Keyboard actions, scheduled maintenance, backups, settings, and packaging remain unimplemented.
+- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–10 are implemented: the project has a headless daemon, private XDG SQLite history/search/quotas, an XFixes/Mio backend wired to IPC, a native GTK popup, bounded asynchronous paging, keyboard-action routing, and restore/pin/delete/pause controls. Desktop key injection/focus acceptance remains manual; scheduled cleaning, backups, full settings, and packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -17,7 +17,7 @@
 
 - `Xvfb`, `xvfb-run`, and `cargo-audit` are unavailable; do not install without approval. Use synthetic non-`CLIPBOARD` X11 atoms, protocol unit tests, and documented manual integration tests.
 - `systemd-analyze verify` reports the package `ExecStart`/`ExecStop` binaries missing from `/usr/bin`, which is expected before installation; the user unit has not been installed/enabled. It also reports an unrelated legacy AnyDesk unit warning; do not modify that unit.
-- Real application/clipboard-manager interoperability, reliable GTK activation/shortcut invocation, prior-window focus restoration, actual keyring setup/recovery, systemd-managed login/logout/restart, and release resource usage remain unverified. Synthetic external-client inbound/outbound `INCR` passed on a non-`CLIPBOARD` selection.
+- Real application/clipboard-manager interoperability, injected GNOME keyboard flow/focus restoration, actual keyring setup/recovery, systemd-managed login/logout/restart, and release resource usage remain unverified. `xdotool` is unavailable and was not installed; synthetic external-client inbound/outbound `INCR` passed on non-`CLIPBOARD` selections.
 - One full test run exhausted the filesystem while debug/incremental artifacts accumulated. Only session-created `target/` directories were removed; the verified rerun used debug info/incremental compilation disabled and passed.
 - GTK prints a non-fatal warning about an existing unknown `gtk-modules` setting; it was not modified.
 
@@ -36,10 +36,11 @@
 | Phase 1 Task 7: Daemon, history worker, and clipboard integration | Complete; all tests and custom-selection example pass |
 | Phase 2 Task 8: GTK application shell and floating popup | Complete; all tests, toggle probe, and quality gates pass |
 | Phase 2 Task 9: Bounded asynchronous history/search model | Complete; tests, benchmark, and release build pass |
+| Phase 2 Task 10: Keyboard actions, previews, and privacy controls | Implemented; automated tests and release build pass; desktop keyboard validation pending |
 
 ## Next actions
 
-1. Begin Phase 2 Task 10 with keyboard actions, previews, and privacy controls.
+1. Begin Phase 3 with manually assigned GNOME shortcut and desktop startup/configuration integration.
 
 ## Phase 1 Task 1 verification
 
@@ -97,3 +98,10 @@
 - Warm release FTS5 search: 20 paged results from 10,000 synthetic rows in 10,877 µs on this run (under the 50 ms target; one synthetic measurement, not a guarantee).
 - The GTK toggle probe starts with synthetic pinned/recent entries and leaves the daemon running; visual result rendering is available for manual review during its display window.
 - Test-first deviation: no pre-implementation red run was performed for Task 9; focused worker tests were first executed after implementation. This is recorded rather than claimed as red/green.
+
+## Phase 2 Task 10 verification
+
+- Controller/worker tests cover Enter/restore, Escape/close, pin/delete confirmation and selected-ID stability, paused-state control availability, action dispatch, full-text preview response, bounded action queue, and sequential page append/stale-page rejection.
+- All 94 tests, formatting, Clippy, and release build pass. The synthetic toggle probe opens seeded pinned/recent/long-text history and confirms daemon independence.
+- Desktop key injection and manual keyboard/focus-restoration acceptance remain unverified because `xdotool` is unavailable; no package was installed and no real clipboard was accessed.
+- Test-first deviation: most Task 10 action/paging tests first ran after implementation; this is recorded rather than presented as red/green.

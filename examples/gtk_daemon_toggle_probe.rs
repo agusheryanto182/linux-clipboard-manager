@@ -3,9 +3,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use linux_clipboard_manager::daemon::run_with_paths;
+use linux_clipboard_manager::history::{HistoryStore, SaveOutcome};
 use linux_clipboard_manager::ipc::client::request as ipc_request;
 use linux_clipboard_manager::ipc::protocol::{
     PROTOCOL_VERSION, Request, RequestEnvelope, Response,
@@ -147,7 +148,29 @@ fn cli_status(binary: &Path, runtime_root: &Path, data_home: &Path) -> Output {
 fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let runtime_root = private_tempdir();
     let data_home = private_tempdir();
-    let data_directory = data_home.path().join("clipboard");
+    let data_directory = linux_clipboard_manager::config::paths::ensure_data_directory(
+        &data_home.path().join("clipboard"),
+    )?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let mut store = HistoryStore::open(&data_directory.join("history.db"))?;
+    let pinned_id =
+        match store.save_text("synthetic pinned entry\nmultiline source", now - 60_000)? {
+            SaveOutcome::Inserted(id) => id,
+            SaveOutcome::Duplicate(_) => {
+                return Err(std::io::Error::other("synthetic seed was duplicate").into());
+            }
+        };
+    store.set_pinned(pinned_id, true)?;
+    let long_preview = format!(
+        "synthetic long preview starts here\n{}",
+        "multiline sample: café 雪\n".repeat(100)
+    );
+    store.save_text(&long_preview, now - 30_000)?;
+    store.save_text("synthetic recent search sample: café 雪", now)?;
+    drop(store);
     let binary = clipboard_binary()?;
     if !binary.is_file() {
         return Err(std::io::Error::other(format!(
@@ -160,17 +183,24 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut daemon = DaemonGuard::start(runtime_root.path(), &data_directory);
     daemon.wait_until_ready()?;
     println!(
-        "The popup shows the Phase 2 shell for four seconds; inspect search focus and the close control."
+        "The popup shows pinned, recent, and long synthetic previews for eight seconds; inspect focus/actions."
     );
     let mut first_window = start_toggle(&binary, runtime_root.path(), data_home.path());
-    thread::sleep(Duration::from_secs(4));
-    if first_window.0.try_wait()?.is_some() {
-        return Err(std::io::Error::other("first clipboard popup exited before toggling").into());
+    thread::sleep(Duration::from_secs(8));
+    match first_window.0.try_wait()? {
+        Some(status) if status.success() => {
+            println!("Popup closed during the interactive preview; skipping the second toggle.");
+        }
+        Some(_) => {
+            return Err(std::io::Error::other("clipboard popup exited with an error").into());
+        }
+        None => {
+            let mut second_invocation =
+                start_toggle(&binary, runtime_root.path(), data_home.path());
+            wait_for_exit(&mut second_invocation.0)?;
+            wait_for_exit(&mut first_window.0)?;
+        }
     }
-
-    let mut second_invocation = start_toggle(&binary, runtime_root.path(), data_home.path());
-    wait_for_exit(&mut second_invocation.0)?;
-    wait_for_exit(&mut first_window.0)?;
 
     let status = cli_status(&binary, runtime_root.path(), data_home.path());
     if !status.status.success() {

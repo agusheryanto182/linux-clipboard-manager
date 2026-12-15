@@ -226,18 +226,21 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 9; the focused worker tests were first executed after implementation. This is a process deviation; remaining behavior work must run tests red first.
 - [x] **Step 3: Implement one background IPC worker, bounded latest-query/result slots, generation checks, pinned/recent grouping, and relative-time formatting.** Pump completed results onto the GTK main loop at a 25 ms cadence only while the popup is open; do not block GTK on socket I/O.
 - [x] **Step 4: Run focused worker tests and `CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked --release --example search_10k_benchmark`;** the warm release search returned 20 of 10,000 synthetic entries in 10,877 µs on this run, meeting the 50 ms target without making the target a correctness gate.
-- [ ] **Step 5: Run Rust gates and commit** with message `feat: add asynchronous clipboard history search` plus Junie trailer.
+- [x] **Step 5: Run Rust gates and commit** with message `feat: add asynchronous clipboard history search` plus Junie trailer.
 
 ### Task 10: Keyboard actions, previews, and privacy controls
 
-**Files:** Modify `src/gui/{window.rs,results.rs}`; extend `tests/gui_model.rs`.
+**Files:** Modify `src/gui/{window.rs,model.rs,worker.rs,results.rs}`; extend `tests/{gui_model.rs,gui_worker.rs}`.
 
 **Interfaces:**
-- Consumes Task 8 `SelectionModel` and Task 9 `GuiWorker`.
-- Produces pin/delete row actions, confirmed delete, selected-item full-text preview, keyboard Enter→`Request::Restore`, Escape→close, and status/pause/resume controls accessible while recording is paused.
+- Consumes Task 8 `PopupController`/`SelectionModel` and Task 9 `GuiWorker`.
+- Produces `UiAction::{GetText { id }, Restore { id }, Pin { id, pinned }, Delete { id }, Pause, Resume, Status}`, `UiActionTicket { id, action, try_take_result }`, and `GuiWorker::submit_action` with an eight-action bounded queue and one-slot reply per action.
+- Produces sequential bounded-page append on near-bottom scrolling; a page is accepted only for the current search generation and the next expected offset.
+- `PopupController::handle_key` maps Enter to restore for the selected ID and Escape to close; `delete_selected(false)` returns `ConfirmationRequired`; recording toggle remains available while paused.
+- Selected full text is requested by ID and rendered in a read-only preview; Enter closes only after restore acknowledgement. Pin/delete actions refresh the current query.
 
-- [ ] **Step 1: Write failing tests** `enter_requests_restore_for_selected_id`, `escape_closes_without_restore`, `pin_action_updates_selected_id`, `delete_requires_confirmation`, and `pause_control_remains_available_when_paused`.
-- [ ] **Step 2: Run the focused UI model tests** and confirm the missing action behavior.
-- [ ] **Step 3: Implement row interaction, full preview fetched by ID, keyboard controller, recording indicator, pause/resume action, and a compact shortcut/settings-access popover.** Keep detailed settings editing for Phase 3.
-- [ ] **Step 4: Manually verify keyboard flow and focus restoration on GNOME/X11 with synthetic history, including long Unicode/multiline preview and delete confirmation; never use real clipboard contents as fixtures.**
-- [ ] **Step 5: Run the full Rust quality gates, record opening/search measurements, and commit** with message `feat: add keyboard clipboard history actions` plus Junie trailer.
+- [x] **Step 1: Add focused tests** `enter_requests_restore_for_selected_id`, `escape_closes_without_restore`, `pin_action_targets_selected_id`, `delete_requires_confirmation`, `delete_confirmation_keeps_original_id_after_results_refresh`, `pause_control_remains_available_when_paused`, `search_results_append_sequential_pages`, `stale_search_page_is_rejected`, `worker_page_request_preserves_generation`, `action_worker_restores_selected_id`, `action_worker_returns_full_text_for_preview`, and `action_queue_is_bounded`.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 10; the focused action/paging tests were first executed after implementation. This is a process deviation and is not claimed as red/green.
+- [x] **Step 3: Implement the bounded action queue and IPC mapping, row actions, full preview fetched by ID, keyboard controller, recording indicator, pause/resume action, and compact shortcut/settings-access popover.** Keep detailed settings editing for Phase 3.
+- [ ] **Step 4: Manually verify keyboard flow and focus restoration on GNOME/X11 with synthetic history, including long Unicode/multiline preview and delete confirmation; never use real clipboard contents as fixtures.** Not performed in this session: `xdotool` is unavailable and was not installed, and no key events were injected into an unverified active window. The custom popup probe remains available for a human-run check.
+- [x] **Step 5: Run the full Rust quality gates and commit** with message `feat: add keyboard clipboard history actions` plus Junie trailer. Record cold/warm GUI launch and RSS/PSS measurements in Phase 5, not as Task 10 acceptance.

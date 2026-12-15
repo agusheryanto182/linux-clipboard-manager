@@ -1,4 +1,7 @@
-use linux_clipboard_manager::gui::model::SelectionModel;
+use linux_clipboard_manager::gui::model::{
+    KeyInput, PopupAction, PopupActionError, PopupController, SelectionModel,
+};
+use linux_clipboard_manager::ipc::protocol::Request;
 
 #[test]
 fn empty_results_have_no_selection() {
@@ -35,4 +38,75 @@ fn move_up_stops_at_first_result() {
 
     assert_eq!(model.move_up(), Some(10));
     assert_eq!(model.move_up(), Some(10));
+}
+
+#[test]
+fn enter_requests_restore_for_selected_id() {
+    let mut controller = PopupController::default();
+    controller.replace_results(&[42, 17]);
+
+    assert_eq!(
+        controller.handle_key(KeyInput::Enter),
+        PopupAction::Restore(42)
+    );
+}
+
+#[test]
+fn escape_closes_without_restore() {
+    let mut controller = PopupController::default();
+    controller.replace_results(&[42]);
+
+    assert_eq!(controller.handle_key(KeyInput::Escape), PopupAction::Close);
+}
+
+#[test]
+fn pin_action_targets_selected_id() {
+    let mut controller = PopupController::default();
+    controller.replace_results(&[17, 42]);
+
+    assert_eq!(
+        controller.pin_selected(true),
+        Some(Request::Pin {
+            id: 17,
+            pinned: true
+        })
+    );
+}
+
+#[test]
+fn delete_requires_confirmation() {
+    let mut controller = PopupController::default();
+    controller.replace_results(&[42]);
+
+    assert!(matches!(
+        controller.delete_selected(false),
+        Err(PopupActionError::ConfirmationRequired)
+    ));
+    assert_eq!(
+        controller.delete_selected(true).unwrap(),
+        Some(Request::Delete { id: 42 })
+    );
+}
+
+#[test]
+fn delete_confirmation_keeps_original_id_after_results_refresh() {
+    let mut controller = PopupController::default();
+    controller.replace_results(&[42, 17]);
+    let confirmed_id = controller.selected_id().unwrap();
+
+    controller.replace_results(&[99]);
+
+    assert_eq!(
+        PopupController::delete_request(confirmed_id, true).unwrap(),
+        Request::Delete { id: 42 }
+    );
+}
+
+#[test]
+fn pause_control_remains_available_when_paused() {
+    let mut controller = PopupController::default();
+    controller.set_recording(false);
+
+    assert!(controller.recording_control_available());
+    assert_eq!(controller.recording_request(), Request::Resume);
 }

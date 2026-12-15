@@ -1,6 +1,6 @@
 # Linux Clipboard Manager
 
-A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 now has the native Catppuccin popup shell and bounded asynchronous IPC search with pinned/recent previews; keyboard actions, scheduled maintenance, backups, settings, and packaging remain under development. Synthetic probes verify capture/restore without the real clipboard; there is not yet an installable application.
+A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 has the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. The desktop keyboard flow still needs manual GNOME verification; scheduled maintenance, backups, full settings, and packaging remain under development. Synthetic probes use private selections and never access the real clipboard; there is not yet an installable application.
 
 ## Target and design
 
@@ -42,7 +42,7 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --bin clipboa
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --example gtk_daemon_toggle_probe
 ```
 
-It briefly opens and closes the popup while using temporary XDG directories and `_JUNIE_GUI_TEST_CLIPBOARD`; it does not read or modify the real clipboard or desktop shortcuts.
+It uses temporary XDG directories and `_JUNIE_GUI_TEST_CLIPBOARD`, seeds pinned/recent/long-multiline synthetic entries, and leaves the popup open for eight seconds for manual focus, search, preview, pin/delete, and pause/resume inspection. If the popup is left open, a second toggle verifies close behavior; manually closing it early skips that toggle. It does not read or modify the real clipboard or desktop shortcuts.
 
 ## Phase 2 synthetic search benchmark
 

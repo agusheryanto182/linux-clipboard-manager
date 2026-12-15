@@ -1,11 +1,13 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use linux_clipboard_manager::gui::results::{SearchResults, UiResult};
 use linux_clipboard_manager::gui::worker::{
-    GuiWorker, GuiWorkerError, LatestQueryMailbox, UiQuery, request_for_query,
+    GuiWorker, GuiWorkerError, LatestQueryMailbox, MAX_PENDING_ACTIONS, UiAction, UiActionResponse,
+    UiQuery, request_for_query,
 };
 use linux_clipboard_manager::history::EntrySummary;
 use linux_clipboard_manager::ipc::client::request;
@@ -43,12 +45,83 @@ fn stale_generation_is_not_rendered() {
 
     assert!(!results.apply(UiResult {
         generation: 1,
+        offset: 0,
+        limit: 20,
         entries: Ok(Vec::new()),
     }));
     assert!(results.apply(UiResult {
         generation: 2,
+        offset: 0,
+        limit: 20,
         entries: Ok(Vec::new()),
     }));
+}
+
+#[test]
+fn search_results_append_sequential_pages() {
+    let mut results = SearchResults::default();
+    results.begin(7);
+
+    assert!(results.apply(UiResult {
+        generation: 7,
+        offset: 0,
+        limit: 2,
+        entries: Ok(vec![
+            EntrySummary {
+                id: 1,
+                preview: "first".to_owned(),
+                copied_at: 1,
+                pinned: true,
+            },
+            EntrySummary {
+                id: 2,
+                preview: "second".to_owned(),
+                copied_at: 2,
+                pinned: false,
+            },
+        ]),
+    }));
+    assert!(results.has_more());
+    assert!(results.apply(UiResult {
+        generation: 7,
+        offset: 2,
+        limit: 2,
+        entries: Ok(vec![EntrySummary {
+            id: 3,
+            preview: "third".to_owned(),
+            copied_at: 3,
+            pinned: false,
+        }]),
+    }));
+
+    assert_eq!(
+        results
+            .entries()
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert!(!results.has_more());
+}
+
+#[test]
+fn stale_search_page_is_rejected() {
+    let mut results = SearchResults::default();
+    results.begin(8);
+
+    assert!(!results.apply(UiResult {
+        generation: 7,
+        offset: 0,
+        limit: 2,
+        entries: Ok(vec![EntrySummary {
+            id: 1,
+            preview: "stale".to_owned(),
+            copied_at: 1,
+            pinned: false,
+        }]),
+    }));
+    assert!(results.entries().is_empty());
 }
 
 #[test]
@@ -116,6 +189,12 @@ fn start_ipc_fixture() -> (
                     copied_at: 101,
                     pinned: true,
                 }],
+                Request::GetText { .. } => {
+                    return Ok(Response::Text(Some(
+                        "synthetic full text with multiline content\nsecond line".to_owned(),
+                    )));
+                }
+                Request::Restore { .. } => return Ok(Response::Ack),
                 _ => {
                     return Ok(Response::Error(
                         linux_clipboard_manager::ipc::protocol::ErrorCode::InvalidRequest,
@@ -152,6 +231,143 @@ fn worker_queries_over_isolated_ipc() {
         result.entries,
         Ok(entries) if entries.len() == 1 && entries[0].preview == "synthetic needle"
     ));
+    worker.shutdown();
+    let shutdown = request(
+        &socket_path,
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request: Request::Shutdown,
+        },
+    )
+    .unwrap();
+    assert_eq!(shutdown.response, Response::Pong);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn worker_page_request_preserves_generation() {
+    let (_runtime_root, socket_path, server) = start_ipc_fixture();
+    let mut worker = GuiWorker::spawn(socket_path.clone()).unwrap();
+    let generation = worker.submit_query("needle".to_owned(), 0, 2).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if worker.try_take_result().is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GUI worker did not return first page"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    worker
+        .submit_page(generation, "needle".to_owned(), 2, 2)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let page = loop {
+        if let Some(page) = worker.try_take_result() {
+            break page;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GUI worker did not return next page"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+
+    assert_eq!(page.generation, generation);
+    assert_eq!(page.offset, 2);
+    worker.shutdown();
+    let shutdown = request(
+        &socket_path,
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request: Request::Shutdown,
+        },
+    )
+    .unwrap();
+    assert_eq!(shutdown.response, Response::Pong);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn action_queue_is_bounded() {
+    let mailbox = Arc::new(LatestQueryMailbox::default());
+    let mut tickets = Vec::new();
+    for id in 0..MAX_PENDING_ACTIONS {
+        tickets.push(
+            mailbox
+                .submit_action(UiAction::Restore { id: id as i64 })
+                .unwrap(),
+        );
+    }
+
+    assert!(matches!(
+        mailbox.submit_action(UiAction::Restore { id: 99 }),
+        Err(GuiWorkerError::ActionQueueFull {
+            max: MAX_PENDING_ACTIONS
+        })
+    ));
+    assert_eq!(tickets.len(), MAX_PENDING_ACTIONS);
+}
+
+#[test]
+fn action_worker_restores_selected_id() {
+    let (_runtime_root, socket_path, server) = start_ipc_fixture();
+    let mut worker = GuiWorker::spawn(socket_path.clone()).unwrap();
+    let mut ticket = worker.submit_action(UiAction::Restore { id: 11 }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let response = loop {
+        if let Some(result) = ticket.try_take_result() {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GUI worker did not return action result"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+
+    assert_eq!(ticket.id, 1);
+    assert_eq!(ticket.action, UiAction::Restore { id: 11 });
+    assert_eq!(response, Ok(UiActionResponse::Ack));
+    worker.shutdown();
+    let shutdown = request(
+        &socket_path,
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request: Request::Shutdown,
+        },
+    )
+    .unwrap();
+    assert_eq!(shutdown.response, Response::Pong);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn action_worker_returns_full_text_for_preview() {
+    let (_runtime_root, socket_path, server) = start_ipc_fixture();
+    let mut worker = GuiWorker::spawn(socket_path.clone()).unwrap();
+    let mut ticket = worker.submit_action(UiAction::GetText { id: 11 }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let response = loop {
+        if let Some(result) = ticket.try_take_result() {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GUI worker did not return full text"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+
+    assert_eq!(
+        response,
+        Ok(UiActionResponse::Text(Some(
+            "synthetic full text with multiline content\nsecond line".to_owned()
+        )))
+    );
     worker.shutdown();
     let shutdown = request(
         &socket_path,
