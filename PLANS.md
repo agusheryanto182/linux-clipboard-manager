@@ -217,11 +217,12 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 **Files:** Create `src/gui/worker.rs`, `src/gui/results.rs`, and `tests/gui_worker.rs`; modify `src/gui/window.rs`.
 
 **Interfaces:**
-- Produces `UiQuery { generation: u64, query: String, offset: u32, limit: u16 }`, `UiResult { generation: u64, entries: Vec<EntrySummary> }`, and a single-worker `GuiWorker::{submit_query, try_take_result, shutdown}`.
-- Coalesce pending search to the newest query with a bounded latest-query mailbox and a single bounded result slot. GTK submits work without blocking and ignores stale generations.
+- Produces `UiQuery { generation: u64, query: String, offset: u32, limit: u16 }`, `UiResult { generation: u64, result: Result<Vec<EntrySummary>, String> }`, and `GuiWorker::spawn(socket_path: PathBuf) -> Result<Self, GuiWorkerError>`, `submit_query(&self, query: String, offset: u32, limit: u16) -> Result<u64, GuiWorkerError>`, `try_take_result(&self) -> Option<UiResult>`, and `shutdown(&mut self)`.
+- Produces `SearchResults::{begin(generation), apply(result) -> bool, entries()}`; results older than the current generation are rejected.
+- Coalesce pending search to the newest query with a `Mutex`/`Condvar` latest-query slot and a single bounded result slot. GTK submits work without blocking and ignores stale generations.
 - Empty search uses paged `Request::Page`; nonempty search uses `Request::Search`. Request full text only for the selected entry.
 
-- [ ] **Step 1: Write failing tests** `latest_query_replaces_pending_query`, `stale_generation_is_not_rendered`, `empty_query_requests_page`, `nonempty_query_requests_search`, and `page_request_is_bounded` using an isolated Unix socket/daemon fixture and synthetic `EntrySummary` values.
+- [ ] **Step 1: Write failing tests** `latest_query_replaces_pending_query`, `stale_generation_is_not_rendered`, `empty_query_requests_page`, `nonempty_query_requests_search`, and `page_request_is_bounded` against the real mailbox/result-model/request-builder with synthetic `EntrySummary` values; no IPC mocks are needed for these pure contracts.
 - [ ] **Step 2: Run `cargo test --locked --test gui_worker`;** verify the worker/model tests fail before implementation.
 - [ ] **Step 3: Implement one background IPC worker, bounded latest-query/result slots, generation checks, pinned/recent grouping, and relative-time formatting.** Pump completed results onto the GTK main loop at a 25 ms cadence only while the popup is open; do not block GTK on socket I/O.
 - [ ] **Step 4: Run focused worker tests and verify a synthetic 10,000-entry database search remains paged and completes within the 50 ms target on this host where practical.**

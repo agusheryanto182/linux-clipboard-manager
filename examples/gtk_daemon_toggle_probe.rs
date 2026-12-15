@@ -159,8 +159,11 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let mut daemon = DaemonGuard::start(runtime_root.path(), &data_directory);
     daemon.wait_until_ready()?;
+    println!(
+        "The popup shows the Phase 2 shell for four seconds; inspect search focus and the close control."
+    );
     let mut first_window = start_toggle(&binary, runtime_root.path(), data_home.path());
-    thread::sleep(Duration::from_millis(500));
+    thread::sleep(Duration::from_secs(4));
     if first_window.0.try_wait()?.is_some() {
         return Err(std::io::Error::other("first clipboard popup exited before toggling").into());
     }
