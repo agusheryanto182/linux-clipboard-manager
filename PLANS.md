@@ -433,3 +433,62 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 3: Implement bounded JSON import/export and confirmed app-owned data deletion.** Do not touch unrelated files or promise SSD forensic erasure.
 - [x] **Step 4: Verify warnings/output contain no clipboard data except explicit user-requested export;** test import/export and restore with synthetic content only.
 - [x] **Step 5: Run full Rust quality gates and commit** with message `feat: add portable clipboard history controls` plus Junie trailer.
+
+## Phase 5 plan: Quality, measurements, and Debian distribution
+
+**Goal:** Finish resource/dependency review and produce an inspectable Debian package without installing it, enabling a service, or changing the desktop.
+
+**Target limits:** Capture/release correctness first; record release daemon/UI RSS and PSS separately, cold/warm popup timings, search over 10,000 synthetic rows, cleanup/backup peak memory and runtime, and zero network use. `smem`, `cargo-audit`, Xvfb, and `cargo-deb` were not available during discovery; do not install them without approval. `dpkg-deb`, `dpkg-shlibdeps`, `desktop-file-validate`, and `systemd-analyze` are available.
+
+### Task 21: Dependency/security inventory
+
+**Files:** Create `docs/dependency-review.md`; modify `README.md` and `PROGRESS.md`.
+
+**Interfaces:**
+- Report every direct dependency/version, feature set, license, MSRV, purpose, and native runtime dependency from the committed lockfile; include the reviewed age PQ/scrypt, Secret Service, TOML, and Zstandard decisions.
+- Run `cargo tree` and `cargo-audit` if installed. If `cargo-audit` remains unavailable, record it as an unfulfilled external advisory scan, not as a clean audit.
+
+- [x] **Step 1: Add a lockfile-driven inventory test** ensuring every direct `Cargo.toml` dependency appears in `docs/dependency-review.md`.
+- [x] **Step 2: Run the inventory test and inspect dependency tree/features** after drafting the review; `cargo tree -i tokio` confirms no Tokio package. Test-first deviation: no pre-document red run was performed.
+- [x] **Step 3: Document MSRV/license/native dependencies, unused/deferred dependencies, and audit limitations;** do not install tools.
+- [x] **Step 4: Run quality gates and commit** with message `docs: record dependency and security review` plus Junie trailer. `cargo-audit` is unavailable and not claimed as run.
+
+### Task 22: Release resource and performance measurements
+
+**Files:** Create `examples/release_resource_probe.rs` and `docs/performance.md`; update `README.md` with reproducible commands/results.
+
+**Interfaces:**
+- Use release binaries, temporary XDG directories, and a private X11 selection; never read the real clipboard. Capture `/proc/<pid>/smaps_rollup` RSS/PSS and CPU deltas for daemon idle, GUI idle/open, search, cleaning, and backup.
+- Report cold/warm popup startup separately; retain the synthetic 10k FTS5 benchmark and add an end-to-end search result measurement. State sample size and host details; do not claim guarantees.
+
+- [ ] **Step 1: Write probe checks** for synthetic XDG isolation, custom selection name, and no secret/content in output.
+- [ ] **Step 2: Run release probes** for idle daemon/UI RSS/PSS, cold/warm startup, 10k search, clean, and encrypted backup.
+- [ ] **Step 3: Document raw measurements and limitations**; no process should modify the user's clipboard/settings.
+- [ ] **Step 4: Run quality gates and commit** with message `docs: measure release resource usage` plus Junie trailer.
+
+### Task 23: Build-only Debian packaging
+
+**Files:** Add `packaging/debian/control`, `packaging/debian/rules`, `packaging/debian/changelog`, and `scripts/build-deb.sh`; modify unit/desktop metadata only as packaging requires.
+
+**Interfaces:**
+- Use the available `dpkg-deb`/`dpkg-shlibdeps` rather than installing `cargo-deb`; build into ignored `target/` only. Package `clipboard`, `clipboardd`, desktop entry, GTK-free user unit, and docs with resolved `Depends`.
+- Package metadata must not enable the user service, create GNOME bindings, or purge XDG data. Preserve history on package removal.
+
+- [ ] **Step 1: Write packaging inspection tests** for package control fields, binary/desktop/service payload, dependencies, and absence of post-install enable/purge actions.
+- [ ] **Step 2: Build release binaries and run `dpkg-shlibdeps`** to determine exact native runtime dependencies.
+- [ ] **Step 3: Build a `.deb` with `dpkg-deb --build`** and inspect it with `dpkg-deb --info/--contents`; do not install it.
+- [ ] **Step 4: Run `desktop-file-validate` and systemd syntax checks;** document pre-install path warnings from `/usr/bin` binaries.
+- [ ] **Step 5: Run quality gates and commit** with message `build: add Debian package recipe` plus Junie trailer.
+
+### Task 24: Final reproducible verification and handoff
+
+**Files:** Update `README.md`, `ARCHITECTURE.md`, `PLANS.md`, and `PROGRESS.md`.
+
+**Interfaces:**
+- Run all four required Rust quality gates on a clean build configuration and repeat safe X11/GTK custom-selection probes. Verify package contents, GTK-free daemon linkage, preserved user data policy, and documented manual shortcut/service steps.
+- Record remaining manual checks (real keyring setup/recovery export, restore GUI click-through, keyboard focus/global binding, login lifecycle, release RSS/PSS) without claiming daily-use readiness.
+
+- [ ] **Step 1: Review acceptance criteria and blockers** against current artifacts and actual test outputs.
+- [ ] **Step 2: Run final tests, formatting, Clippy, release build, package inspection, and safe desktop probes.**
+- [ ] **Step 3: Update handoff docs and commit** with message `docs: finalize project verification and handoff` plus Junie trailer.
+- [ ] **Step 4: Push only the completed commits to the configured remote;** do not force-push or merge without a clean verification result.

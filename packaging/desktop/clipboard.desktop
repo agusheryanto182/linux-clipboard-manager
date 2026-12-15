@@ -9,5 +9,5 @@ Icon=edit-copy
 Terminal=false
 NoDisplay=true
 StartupNotify=false
-Categories=Utility;System;
+Categories=Utility;
 Keywords=clipboard;history;text;

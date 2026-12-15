@@ -47,10 +47,11 @@
 | Phase 4 Task 18: Backup listing and verified rotation | Complete; all tests, Clippy, release build, and daemon link checks pass |
 | Phase 4 Task 19: Confirmed backup restore and recovery snapshot | Complete; all tests, Clippy, release build, and daemon link checks pass |
 | Phase 4 Task 20: Portable JSON and confirmed privacy deletion | Complete; all tests, Clippy, release build, and probe checks pass |
+| Phase 5 Task 21: Dependency/security inventory | Complete; inventory test, all Rust gates, release/link checks, and desktop validation pass |
 
 ## Next actions
 
-1. Begin Phase 5 packaging, resource measurements, and dependency review.
+1. Begin Phase 5 Task 22 with release resource measurements.
 
 ## Phase 1 Task 1 verification
 
@@ -184,3 +185,11 @@
 - Exported JSON content is printed only to the explicitly selected plaintext file; CLI/IPC output contains counts/metadata, not clipboard text. History/settings/backups use private temporary fixtures.
 - Test-first red: the initial portable target failed because `PortableHistory`/store APIs were absent; IPC tests were added after the service APIs existed.
 - The 222-test suite, formatting, Clippy, release build, and `ldd` checks pass; `clipboardd` remains GTK-free. The synthetic daemon and GTK popup/settings probes pass on this X11 host with private XDG paths.
+
+## Phase 5 Task 21 verification
+
+- The lockfile-driven direct-dependency inventory test passes; `cargo tree --depth 1` lists all direct dependencies and `cargo tree -i tokio` confirms no Tokio package.
+- `ldd` shows `clipboardd` links SQLite/Zstandard without GTK; `clipboard` links GTK4 and desktop libraries. `cargo-audit` is unavailable and was not run; no advisory scan is claimed.
+- `desktop-file-validate` passes after removing a duplicate main category. `systemd-analyze verify` still reports only absent installed `/usr/bin` binaries plus the pre-existing AnyDesk `/var/run` warning.
+- Test-first deviation: the inventory document was drafted before its coverage test was run; this is recorded rather than claimed as red/green.
+- The full 205-test suite, formatting, Clippy, release build, and diff checks pass.
