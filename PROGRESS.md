@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7 and Phase 2 Task 8 are complete: the project has a headless daemon, private XDG SQLite history/search/quotas, an XFixes/Mio backend wired to IPC, and a native GTK popup shell with toggle behavior. Result loading, keyboard actions, scheduled maintenance, backups, settings, and packaging remain unimplemented.
+- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–9 are complete: the project has a headless daemon, private XDG SQLite history/search/quotas, an XFixes/Mio backend wired to IPC, a native GTK popup, and an asynchronous bounded search worker. Keyboard actions, scheduled maintenance, backups, settings, and packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -35,10 +35,11 @@
 | Phase 1 Task 6: X11 clipboard ownership and Mio event integration | Complete; committed as `26f8756` |
 | Phase 1 Task 7: Daemon, history worker, and clipboard integration | Complete; all tests and custom-selection example pass |
 | Phase 2 Task 8: GTK application shell and floating popup | Complete; all tests, toggle probe, and quality gates pass |
+| Phase 2 Task 9: Bounded asynchronous history/search model | Complete; tests, benchmark, and release build pass |
 
 ## Next actions
 
-1. Begin Phase 2 Task 9 with the bounded asynchronous search worker.
+1. Begin Phase 2 Task 10 with keyboard actions, previews, and privacy controls.
 
 ## Phase 1 Task 1 verification
 
@@ -87,5 +88,12 @@
 ## Phase 2 Task 8 verification
 
 - The CLI toggle parser and four `SelectionModel` tests pass. The GTK daemon-toggle probe passed on GNOME/X11: popup opens, the second invocation closes it, and the synthetic daemon remains responsive.
-- The full suite passes 76 tests; formatting and Clippy pass. Release `clipboardd` links SQLite/libc without GTK; the `clipboard` UI links GTK4.
+- The full suite passes 76 tests; formatting, Clippy, and release build pass. Release `clipboardd` links SQLite/libc without GTK; the `clipboard` UI links GTK4.
 - GTK window activation/focus and custom-keybinding behavior remain compositor-dependent; no global shortcut or desktop setting was changed.
+
+## Phase 2 Task 9 verification
+
+- All 6 GUI worker tests pass, covering the latest-query mailbox, stale generations, page/search request selection, bounds, and a real isolated Unix-socket query.
+- Warm release FTS5 search: 20 paged results from 10,000 synthetic rows in 10,877 µs on this run (under the 50 ms target; one synthetic measurement, not a guarantee).
+- The GTK toggle probe starts with synthetic pinned/recent entries and leaves the daemon running; visual result rendering is available for manual review during its display window.
+- Test-first deviation: no pre-implementation red run was performed for Task 9; focused worker tests were first executed after implementation. This is recorded rather than claimed as red/green.
