@@ -191,6 +191,10 @@ impl HistoryClient {
         self.request(|reply| HistoryCommand::Storage { reply })
     }
 
+    pub fn last_maintenance_at(&self) -> Result<Option<i64>, HistoryClientError> {
+        Ok(self.storage_usage()?.last_maintenance_at)
+    }
+
     pub fn shutdown(&self) -> Result<(), HistoryClientError> {
         self.sender
             .send(HistoryCommand::Shutdown)

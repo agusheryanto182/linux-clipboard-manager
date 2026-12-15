@@ -17,6 +17,7 @@ use crate::ipc::server::{
     ServerError, bind_daemon_socket, ensure_runtime_directory, runtime_socket_path,
     serve_with_handler,
 };
+use crate::maintenance::scheduler::{MaintenanceControl, MaintenanceScheduler};
 
 pub struct DaemonService {
     history: HistoryClient,
@@ -25,6 +26,7 @@ pub struct DaemonService {
     recording: bool,
     settings: AppSettings,
     settings_store: Option<SettingsStore>,
+    maintenance: Option<MaintenanceControl>,
 }
 
 impl DaemonService {
@@ -36,6 +38,7 @@ impl DaemonService {
             recording: true,
             settings: AppSettings::default(),
             settings_store: None,
+            maintenance: None,
         }
     }
 
@@ -53,7 +56,22 @@ impl DaemonService {
             recording: settings.recording_enabled,
             settings,
             settings_store: Some(settings_store),
+            maintenance: None,
         }
+    }
+
+    pub fn new_with_scheduler(
+        history: HistoryClient,
+        clipboard: ClipboardControl,
+        settings_store: SettingsStore,
+        settings: AppSettings,
+        started_at: Instant,
+        maintenance: MaintenanceControl,
+    ) -> Self {
+        let mut service =
+            Self::new_with_settings(history, clipboard, settings_store, settings, started_at);
+        service.maintenance = Some(maintenance);
+        service
     }
 
     pub fn handle_request(&mut self, request: Request) -> Result<Response, ServerError> {
@@ -205,6 +223,11 @@ impl DaemonService {
             return Response::Error(ErrorCode::TemporarilyUnavailable);
         }
         self.recording = settings.recording_enabled;
+        if settings.automatic_cleaning != previous_settings.automatic_cleaning
+            && let Some(maintenance) = &self.maintenance
+        {
+            maintenance.set_enabled(settings.automatic_cleaning);
+        }
         self.settings = settings.clone();
         Response::Settings(settings)
     }
@@ -284,6 +307,16 @@ pub fn run_with_paths(
         settings.history_limits(),
     )?;
     let (history, history_worker) = HistoryClient::spawn(store, 64)?;
+    let mut scheduler =
+        match MaintenanceScheduler::spawn(history.clone(), settings.automatic_cleaning) {
+            Ok(scheduler) => scheduler,
+            Err(error) => {
+                let _ = history.shutdown();
+                let _ = history_worker.join();
+                return Err(error.into());
+            }
+        };
+    let maintenance_control = scheduler.control();
 
     let (backend, clipboard) = match ClipboardBackend::connect_with_configuration(
         None,
@@ -293,6 +326,7 @@ pub fn run_with_paths(
     ) {
         Ok(backend) => backend,
         Err(error) => {
+            scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
             return Err(error);
@@ -306,6 +340,7 @@ pub fn run_with_paths(
     {
         Ok(thread) => thread,
         Err(error) => {
+            scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
             return Err(error.into());
@@ -317,18 +352,20 @@ pub fn run_with_paths(
         Err(error) => {
             let _ = shutdown_control.shutdown();
             let _ = backend_thread.join();
+            scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
             return Err(error.into());
         }
     };
     let started_at = Instant::now();
-    let mut service = DaemonService::new_with_settings(
+    let mut service = DaemonService::new_with_scheduler(
         history.clone(),
         clipboard,
         settings_store,
         settings,
         started_at,
+        maintenance_control,
     );
     let server_result = serve_with_handler(listener, &socket_path, |request| {
         service.handle_request(request)
@@ -339,6 +376,7 @@ pub fn run_with_paths(
         Ok(result) => result,
         Err(_) => Err(std::io::Error::other("clipboard X11 thread panicked").into()),
     };
+    scheduler.shutdown();
     let history_shutdown_result = history.shutdown();
     let history_result = history_worker
         .join()

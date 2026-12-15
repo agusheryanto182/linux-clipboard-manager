@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–10 are complete. Phase 3 Tasks 11–14 provide private TOML settings, live daemon IPC updates, quota preflight, CLI config commands, a GTK settings dialog, best-effort WM_CLASS exclusions, and manual desktop integration artifacts. Phase 4 Task 15 adds manual cleaning and storage reporting; automatic scheduling, backups, restore/import/export, and Debian packaging remain unimplemented. No service or shortcut was enabled.
+- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, and Phase 4 Tasks 15–16 are implemented. The daemon includes local settings, GUI search/actions, manual cleaning/storage, and a persisted, stoppable catch-up/daily scheduler. Encrypted backup/restore, JSON import/export, and Debian packaging remain unimplemented; no service or shortcut was enabled.
 
 ## Phase 0 evidence
 
@@ -42,11 +42,11 @@
 | Phase 3 Task 13: GTK settings and privacy controls | Implemented; automated tests and dialog smoke pass; live GTK save/pause verification pending |
 | Phase 3 Task 14: Manual desktop/startup integration artifacts | Complete; metadata tests pass; no service or shortcut enabled |
 | Phase 4 Task 15: Cleaning engine and storage reporting | Complete; all tests, Clippy, release build, and link checks pass |
+| Phase 4 Task 16: Nonblocking automatic maintenance scheduler | Complete; all tests, Clippy, release build, and daemon probe pass |
 
 ## Next actions
 
-1. Commit Phase 4 Task 15 separately.
-2. Begin Phase 4 Task 16 with nonblocking automatic maintenance scheduling.
+1. Begin Phase 4 Task 17 with encrypted local backups and secure key setup.
 
 ## Phase 1 Task 1 verification
 
@@ -145,3 +145,16 @@
 - Full quality gates pass: 148 tests, formatting, Clippy, release build, `ldd` confirms `clipboardd` has no GTK link, and `git diff --check` is clean.
 - The cleaner reports logical history separately from database/WAL/SHM bytes and uses only synthetic temporary databases; it does not VACUUM after every capture.
 - Test-first deviation: maintenance tests were first executed after implementation; this is recorded rather than claimed as red/green.
+
+## Phase 4 Task 16 verification
+
+- Seven scheduler tests pass, including deterministic catch-up decisions, persisted last-run state, disabled-mode quota enforcement, live enablement, and shutdown.
+- `daemon_custom_selection_probe` passes end-to-end with automatic startup cleaning enabled, using private config/data/runtime directories and `_JUNIE_DAEMON_TEST_CLIPBOARD`.
+- The full 171-test suite, formatting, Clippy, locked release build, `git diff --check`, and daemon/UI link inspection pass; `clipboardd` remains GTK-free.
+- Task 16 tests first ran red because the scheduler module/API were absent; the implementation now passes the focused test target.
+
+## Phase 4 Task 16 verification
+
+- Seven scheduler tests pass for interval/catch-up decisions, persisted last-run timestamp, settings-toggle catch-up, disabled quota enforcement, manual clean, and shutdown.
+- The scheduler owns one stoppable thread, waits on a `Condvar`/timeout, and invokes maintenance via the bounded history worker; automatic cleaning remains configurable and quotas stay mandatory.
+- End-to-end startup-catch-up and clean-on-settings-toggle checks through `run_with_paths` are pending the current desktop probe; no service has been installed or enabled.

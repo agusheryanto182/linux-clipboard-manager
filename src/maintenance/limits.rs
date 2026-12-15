@@ -46,6 +46,7 @@ pub struct StorageUsage {
     pub database_bytes: u64,
     pub wal_bytes: u64,
     pub shm_bytes: u64,
+    pub last_maintenance_at: Option<i64>,
 }
 
 impl StorageUsage {

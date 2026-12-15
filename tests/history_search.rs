@@ -29,7 +29,7 @@ fn open_store(directory: &TempDir, limits: Limits) -> HistoryStore {
 }
 
 #[test]
-fn v1_database_migrates_to_fts_schema_v2() {
+fn v1_database_migrates_to_current_schema() {
     let directory = private_tempdir();
     let path = directory.path().join("history.db");
     drop(HistoryStore::open(&path).unwrap());
@@ -41,6 +41,7 @@ fn v1_database_migrates_to_fts_schema_v2() {
              DROP TRIGGER history_entries_ad;
              DROP TRIGGER history_entries_au;
              DROP TABLE history_fts;
+             DROP TABLE maintenance_state;
              DROP INDEX history_entries_copy_order;
              ALTER TABLE history_entries DROP COLUMN copy_order;
              PRAGMA user_version = 1;",
@@ -64,7 +65,7 @@ fn v1_database_migrates_to_fts_schema_v2() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
 
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(results.len(), 1);
     assert!(results[0].preview.contains("needle"));
 }

@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::HistoryError;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 pub fn migrate(connection: &mut Connection) -> Result<(), HistoryError> {
     let mut version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -17,6 +17,10 @@ pub fn migrate(connection: &mut Connection) -> Result<(), HistoryError> {
     }
     if version == 1 {
         migrate_to_v2(connection)?;
+        version = 2;
+    }
+    if version == 2 {
+        migrate_to_v3(connection)?;
     }
     Ok(())
 }
@@ -78,6 +82,19 @@ fn migrate_to_v2(connection: &mut Connection) -> Result<(), HistoryError> {
         END;
         INSERT INTO history_fts(history_fts) VALUES ('rebuild');
         PRAGMA user_version = 2;",
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_to_v3(connection: &mut Connection) -> Result<(), HistoryError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(
+        "CREATE TABLE maintenance_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            last_maintenance_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 3;",
     )?;
     transaction.commit()?;
     Ok(())

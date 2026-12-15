@@ -131,12 +131,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         Command::Storage => match request_daemon(Request::Storage)? {
             Response::Storage(usage) => println!(
-                "entries: {}\nlogical text bytes: {}\ndatabase bytes: {}\nWAL bytes: {}\nSHM bytes: {}",
+                "entries: {}\nlogical text bytes: {}\ndatabase bytes: {}\nWAL bytes: {}\nSHM bytes: {}\nlast maintenance (Unix ms): {:?}",
                 usage.entry_count,
                 usage.logical_text_bytes,
                 usage.database_bytes,
                 usage.wal_bytes,
-                usage.shm_bytes
+                usage.shm_bytes,
+                usage.last_maintenance_at
             ),
             Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
             _ => return Err("unexpected response to storage request".into()),

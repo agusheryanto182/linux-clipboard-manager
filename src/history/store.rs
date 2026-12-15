@@ -253,6 +253,7 @@ impl HistoryStore {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        let last_maintenance_at = self.last_maintenance_at()?;
         let wal_path = sidecar_path(&self.path, "-wal");
         let shm_path = sidecar_path(&self.path, "-shm");
         Ok(StorageUsage {
@@ -261,7 +262,19 @@ impl HistoryStore {
             database_bytes: physical_file_size(&self.path, self.owner_uid)?,
             wal_bytes: physical_file_size(&wal_path, self.owner_uid)?,
             shm_bytes: physical_file_size(&shm_path, self.owner_uid)?,
+            last_maintenance_at,
         })
+    }
+
+    pub fn last_maintenance_at(&self) -> Result<Option<i64>, HistoryError> {
+        self.connection
+            .query_row(
+                "SELECT last_maintenance_at FROM maintenance_state WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(HistoryError::from)
     }
 
     pub fn clean(&mut self, now_ms: i64, dry_run: bool) -> Result<MaintenanceReport, HistoryError> {
@@ -297,7 +310,7 @@ impl HistoryStore {
             None => (Vec::new(), 0, true),
         };
 
-        if !dry_run && (expired_count != 0 || !limit_evicted.is_empty()) {
+        if !dry_run {
             let transaction = self
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -308,12 +321,20 @@ impl HistoryStore {
             for (id, _) in &limit_evicted {
                 transaction.execute("DELETE FROM history_entries WHERE id = ?1", params![id])?;
             }
+            transaction.execute(
+                "INSERT INTO maintenance_state (singleton, last_maintenance_at)
+                 VALUES (1, ?1)
+                 ON CONFLICT(singleton) DO UPDATE SET last_maintenance_at = excluded.last_maintenance_at",
+                params![now_ms],
+            )?;
             transaction.commit()?;
-            let _: (i64, i64, i64) =
-                self.connection
-                    .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?;
+            if expired_count != 0 || !limit_evicted.is_empty() {
+                let _: (i64, i64, i64) =
+                    self.connection
+                        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                        })?;
+            }
         }
 
         let physical_after = if dry_run {

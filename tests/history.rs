@@ -95,7 +95,7 @@ fn migration_creates_schema_and_sets_version() {
         )
         .unwrap();
 
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(table_exists, 1);
     assert_eq!(fts_table_exists, 1);
 }

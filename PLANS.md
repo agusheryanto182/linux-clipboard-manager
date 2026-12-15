@@ -350,17 +350,20 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 
 ### Task 16: Nonblocking automatic maintenance scheduler
 
-**Files:** Create `src/maintenance/scheduler.rs` and `tests/maintenance_scheduler.rs`; modify `src/daemon.rs`, `src/history/worker.rs`, and settings IPC.
+**Files:** Create `src/maintenance/scheduler.rs` and `tests/maintenance_scheduler.rs`; add history migration 3 for maintenance metadata; modify `src/history/{store.rs,worker.rs}`, `src/maintenance/limits.rs`, `src/daemon.rs`, `src/ipc/protocol.rs`, and settings IPC.
 
 **Interfaces:**
-- Produces one stoppable scheduler thread using a blocking timeout/channel (no busy wait), startup maintenance, daily catch-up after missed power-off intervals, last-maintenance reporting, and periodic cleaning only when `automatic_cleaning` is enabled.
+- Produces `MaintenanceScheduler::spawn(history: HistoryClient, enabled: bool)`, `MaintenanceControl::{set_enabled, shutdown}`, and `HistoryClient::last_maintenance_at`; one thread waits on a `Condvar`/timeout and never busy-waits.
+- Adds migration 3 for a last-successful-maintenance timestamp and exposes it in `StorageUsage`/CLI. A live manual/automatic clean updates it atomically; dry-run does not.
+- Startup runs one catch-up if enabled and no successful cleaning occurred within the last 24 hours; periodic interval is daily. Toggling cleaning on requests an immediate catch-up; disabled mode waits indefinitely until re-enabled or stopped.
+- `run_with_paths` owns the scheduler lifecycle, and `DaemonService` sends setting changes to `MaintenanceControl`. The scheduler invokes clean through the history worker, not the X11 thread.
 - Capture quotas remain in `HistoryStore::save_text` regardless of scheduler state. Manual clean remains available while automatic cleaning is off.
 
-- [ ] **Step 1: Write failing tests** `disabled_scheduler_keeps_capture_quotas`, `scheduled_clean_runs_after_interval`, `missed_schedule_catches_up_once`, `manual_clean_works_when_scheduler_disabled`, and `shutdown_stops_scheduler` with an injectable clock/timer.
-- [ ] **Step 2: Run scheduler tests red** before adding the thread.
-- [ ] **Step 3: Implement the bounded scheduler and clean IPC;** maintenance runs through the history worker and never holds the X11 event thread.
-- [ ] **Step 4: Verify startup/interval/catch-up with a fake clock and exercise the real user daemon only with temporary XDG directories and a private selection.**
-- [ ] **Step 5: Run Rust gates and commit** with message `feat: schedule background history maintenance` plus Junie trailer.
+- [x] **Step 1: Add synthetic tests** `disabled_scheduler_keeps_capture_quotas`, `scheduled_clean_runs_after_interval`, `missed_schedule_catches_up_once`, `manual_clean_works_when_scheduler_disabled`, `last_maintenance_persists_across_reopen`, `shutdown_stops_scheduler`, and `settings_toggle_enables_scheduler_catch_up`.
+- [x] **Step 2: Run scheduler tests red** before adding the thread; the initial target failed because the scheduler module/API were absent.
+- [x] **Step 3: Implement the bounded scheduler and clean IPC;** maintenance runs through the history worker and never holds the X11 event thread.
+- [x] **Step 4: Verify startup/interval/catch-up with deterministic clock tests and exercise `run_with_paths` using temporary XDG directories and a private selection.** The daemon capture/restore probe passed with startup cleaning enabled.
+- [x] **Step 5: Run Rust gates and commit** with message `feat: schedule background history maintenance` plus Junie trailer.
 
 ### Task 17: Compressed authenticated backup creation and key setup
 
