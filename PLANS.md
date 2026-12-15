@@ -320,7 +320,7 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - Desktop entry invokes `clipboard toggle`; the systemd user unit starts GTK-free `clipboardd` after `graphical-session.target` with user-only runtime permissions and orderly stop.
 - Manual instructions check shortcut collisions and explain assigning `Super+Shift+V` in GNOME Settings, enabling/disabling the user unit, and data-preserving uninstall. Application/tests never write dconf or enable services.
 
-- [ ] **Step 1: Write file/metadata tests** for desktop `Exec`, service targets/umask/ExecStart/ExecStop, and manual instructions naming the configured executable.
-- [ ] **Step 2: Run static tests and `systemd-analyze verify`** where package binaries can be resolved; document expected pre-install limits otherwise.
-- [ ] **Step 3: Update desktop metadata/unit/manual setup instructions** without running `systemctl enable`, changing dconf, or installing files into user/system directories.
-- [ ] **Step 4: Run quality gates and commit** with message `docs: add manual GNOME desktop integration` plus Junie trailer.
+- [x] **Step 1: Add file/metadata tests** for desktop `Exec`/`TryExec`, service targets/umask/ExecStart/ExecStop, and manual instructions naming the configured executable.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 14; the tests were first executed after the metadata/docs existed. `systemd-analyze verify` is expected to report missing `/usr/bin` package binaries until packaging.
+- [x] **Step 3: Add desktop metadata and manual setup instructions** without running `systemctl enable`, changing dconf, or installing the files into user/system directories.
+- [x] **Step 4: Run quality gates and commit** with message `docs: add manual GNOME desktop integration` plus Junie trailer. `systemd-analyze verify` still reports missing `/usr/bin` package binaries before installation; do not install/enable the unit in development.

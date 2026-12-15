@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Clipboard Manager
+GenericName=Clipboard History
+Comment=Local-first text clipboard history
+Exec=clipboard toggle
+TryExec=clipboard
+Icon=edit-copy
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+Categories=Utility;System;
+Keywords=clipboard;history;text;

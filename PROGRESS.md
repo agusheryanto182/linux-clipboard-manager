@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–10 are complete. Phase 3 Tasks 11–13 provide private TOML settings, live daemon IPC updates, quota preflight, CLI config commands, a GTK settings dialog, and best-effort WM_CLASS exclusions. Real keyring setup, GNOME shortcut/service changes, scheduled maintenance, backups, and packaging remain unimplemented.
+- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–10 are complete. Phase 3 Tasks 11–14 provide private TOML settings, live daemon IPC updates, quota preflight, CLI config commands, a GTK settings dialog, best-effort WM_CLASS exclusions, and manual desktop integration artifacts. No service or shortcut was enabled. Scheduled maintenance, backups, and Debian packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -40,11 +40,12 @@
 | Phase 3 Task 11: Validated XDG settings store | Complete; all settings tests and quality gates pass |
 | Phase 3 Task 12: Live settings IPC and CLI | Complete; tests and quality gates pass |
 | Phase 3 Task 13: GTK settings and privacy controls | Implemented; automated tests and dialog smoke pass; live GTK save/pause verification pending |
+| Phase 3 Task 14: Manual desktop/startup integration artifacts | Complete; metadata tests pass; no service or shortcut enabled |
 
 ## Next actions
 
-1. Commit the coupled Phase 3 settings IPC/UI changes.
-2. Begin Phase 3 Task 14 with desktop/startup integration artifacts.
+1. Commit Phase 3 Task 14 desktop metadata and manual setup documentation.
+2. Begin Phase 4 storage maintenance and secure backup/restore.
 
 ## Phase 1 Task 1 verification
 
@@ -130,3 +131,9 @@
 - `WM_CLASS` exclusions are best-effort when the owner exposes metadata; sensitive-hint and unattended-backup controls remain disabled on this X11/no-keyring path.
 - Real keyboard injection, focus restoration, and submitting the GTK settings dialog against the running daemon were not manually exercised; `xdotool` is unavailable and was not installed. No real clipboard or desktop setting was touched.
 - Phase 3 Tasks 12–13 share `AppSettings`, settings IPC, and the GTK action worker and will be included in one focused commit; no separate Task 12 commit was made.
+
+## Phase 3 Task 14 verification
+
+- All 3 desktop metadata/manual-guide tests pass. The desktop entry invokes `clipboard toggle`; the user service retains a private runtime directory and user-only umask.
+- `systemd-analyze verify` reports missing `/usr/bin/clipboardd` and `/usr/bin/clipboard` because no package is installed, plus the unrelated AnyDesk PIDFile warning. No service was enabled and no desktop setting was changed.
+- Test-first deviation: metadata tests were first run after writing the files; this is recorded rather than claimed as red/green.
