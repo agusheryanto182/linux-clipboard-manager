@@ -1,6 +1,6 @@
 # Linux Clipboard Manager
 
-A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 provides the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. Phase 3 adds private TOML settings storage, `clipboard config show/set`, and live settings IPC; the GTK settings panel, desktop keyboard verification, scheduled maintenance, backups, startup enablement, and packaging remain under development. Synthetic probes use private selections and never access the real clipboard; there is not yet an installable application.
+A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 provides the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. Phase 3 provides private TOML settings, `clipboard config show/set`, live settings IPC, and a GTK settings panel; live GTK save/pause, desktop keyboard verification, scheduled maintenance, backups, startup enablement, and packaging remain follow-ups. Synthetic probes use private selections/temporary XDG directories and never access the real clipboard; there is not yet an installable application.
 
 ## Target and design
 
@@ -53,6 +53,16 @@ CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked --release -
 ```
 
 One target-machine run returned 20 results in 10,877 µs. This is one synthetic measurement, not a performance guarantee.
+
+## Phase 3 settings dialog probe
+
+To inspect the native settings panel with synthetic defaults (no daemon, config file, or clipboard is used):
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 20s cargo run --locked --example gtk_settings_dialog_probe
+```
+
+The probe displays the panel briefly and verifies default-form round-trip validation; saving is disabled.
 
 ## Installation and usage
 

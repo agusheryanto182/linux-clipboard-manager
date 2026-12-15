@@ -1,6 +1,8 @@
+use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::gui::model::{
     KeyInput, PopupAction, PopupActionError, PopupController, SelectionModel,
 };
+use linux_clipboard_manager::gui::settings::SettingsForm;
 use linux_clipboard_manager::ipc::protocol::Request;
 
 #[test]
@@ -109,4 +111,29 @@ fn pause_control_remains_available_when_paused() {
 
     assert!(controller.recording_control_available());
     assert_eq!(controller.recording_request(), Request::Resume);
+}
+
+#[test]
+fn settings_form_round_trips_config() {
+    let settings = AppSettings {
+        global_shortcut: "Super+Alt+V".to_owned(),
+        automatic_startup: true,
+        max_history_entries: 128,
+        backup_location: Some(std::path::PathBuf::from("/tmp/clipboard-backups")),
+        excluded_applications: vec!["ExampleEditor".to_owned()],
+        theme: ThemePreference::System,
+        ..AppSettings::default()
+    };
+
+    let form = SettingsForm::from_settings(&settings);
+
+    assert_eq!(form.into_settings().unwrap(), settings);
+}
+
+#[test]
+fn settings_form_rejects_invalid_shortcut() {
+    let mut form = SettingsForm::from_settings(&AppSettings::default());
+    form.global_shortcut = "not a shortcut".to_owned();
+
+    assert!(form.into_settings().is_err());
 }

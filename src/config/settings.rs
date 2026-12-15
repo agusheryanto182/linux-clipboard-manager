@@ -42,6 +42,7 @@ pub struct AppSettings {
     pub backup_storage_bytes: u64,
     pub backup_location: Option<PathBuf>,
     pub excluded_applications: Vec<String>,
+    pub respect_sensitive_hints: bool,
     pub theme: ThemePreference,
 }
 
@@ -62,6 +63,7 @@ impl Default for AppSettings {
             backup_storage_bytes: 150 * 1024 * 1024,
             backup_location: None,
             excluded_applications: Vec::new(),
+            respect_sensitive_hints: true,
             theme: ThemePreference::Mocha,
         }
     }

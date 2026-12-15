@@ -31,6 +31,7 @@ fn defaults_match_goal_values() {
     assert_eq!(settings.backup_storage_bytes, 150 * 1024 * 1024);
     assert_eq!(settings.backup_location, None);
     assert!(settings.excluded_applications.is_empty());
+    assert!(settings.respect_sensitive_hints);
     assert_eq!(settings.theme, ThemePreference::Mocha);
 }
 

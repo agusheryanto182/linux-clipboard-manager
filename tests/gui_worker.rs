@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use linux_clipboard_manager::config::settings::AppSettings;
 use linux_clipboard_manager::gui::results::{SearchResults, UiResult};
 use linux_clipboard_manager::gui::worker::{
     GuiWorker, GuiWorkerError, LatestQueryMailbox, MAX_PENDING_ACTIONS, UiAction, UiActionResponse,
@@ -195,6 +196,8 @@ fn start_ipc_fixture() -> (
                     )));
                 }
                 Request::Restore { .. } => return Ok(Response::Ack),
+                Request::GetSettings => return Ok(Response::Settings(AppSettings::default())),
+                Request::UpdateSettings { settings } => return Ok(Response::Settings(settings)),
                 _ => {
                     return Ok(Response::Error(
                         linux_clipboard_manager::ipc::protocol::ErrorCode::InvalidRequest,
@@ -368,6 +371,62 @@ fn action_worker_returns_full_text_for_preview() {
             "synthetic full text with multiline content\nsecond line".to_owned()
         )))
     );
+    worker.shutdown();
+    let shutdown = request(
+        &socket_path,
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request: Request::Shutdown,
+        },
+    )
+    .unwrap();
+    assert_eq!(shutdown.response, Response::Pong);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn action_worker_loads_and_updates_settings() {
+    let (_runtime_root, socket_path, server) = start_ipc_fixture();
+    let mut worker = GuiWorker::spawn(socket_path.clone()).unwrap();
+    let mut load = worker.submit_action(UiAction::GetSettings).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let loaded = loop {
+        if let Some(result) = load.try_take_result() {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GUI worker did not load settings"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        loaded,
+        Ok(UiActionResponse::Settings(AppSettings::default()))
+    );
+
+    let settings = AppSettings {
+        max_history_entries: 77,
+        ..AppSettings::default()
+    };
+    let mut update = worker
+        .submit_action(UiAction::UpdateSettings {
+            settings: settings.clone(),
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let updated = loop {
+        if let Some(result) = update.try_take_result() {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GUI worker did not update settings"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+
+    assert_eq!(updated, Ok(UiActionResponse::Settings(settings)));
     worker.shutdown();
     let shutdown = request(
         &socket_path,

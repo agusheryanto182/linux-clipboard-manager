@@ -100,6 +100,7 @@ pub enum ErrorCode {
     NotFound,
     CapacityBlocked,
     SecureSetupRequired,
+    UnsupportedFeature,
 }
 
 #[derive(Debug)]

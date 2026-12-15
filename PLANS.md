@@ -293,22 +293,24 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 12; focused tests were first run after service wiring. This is a process deviation; future behavior work must run tests red before implementation.
 - [x] **Step 3: Route validated updates through the worker;** apply history limits and recording state without daemon restart. Preserve prior config/limits on validation, pinned-capacity, or persistence errors.
 - [x] **Step 4: Run settings IPC tests and process lifecycle tests with private XDG paths;** do not enable the user service or modify GNOME settings.
-- [x] **Step 5: Run all Rust quality gates and commit** with message `feat: apply settings through daemon IPC` plus Junie trailer.
+- [x] **Step 5: Run all Rust quality gates.** Commit this task together with Task 13 because live settings IPC, settings actions, and the GTK editor share `AppSettings` and worker changes.
 
 ### Task 13: GTK settings and privacy controls
 
-**Files:** Modify `src/gui/{worker.rs,window.rs,model.rs}` and `tests/{gui_worker.rs,gui_model.rs}`.
+**Files:** Create `src/gui/settings.rs` and a synthetic WM_CLASS/GTK settings probe; modify `src/gui/{worker.rs,window.rs,model.rs}`, `src/config/settings.rs`, `src/clipboard/x11.rs`, `src/daemon.rs`, `src/bin/clipboard.rs`, and `tests/{gui_worker.rs,gui_model.rs,settings.rs}`.
 
 **Interfaces:**
 - Extend `UiAction`/`UiActionResponse` for `GetSettings`/`UpdateSettings`; load `AppSettings` asynchronously and submit changes through V1 IPC.
+- Produces `SettingsForm::from_settings(&AppSettings) -> SettingsForm` and `into_settings(self) -> Result<AppSettings, SettingsValidationError>` for validated GTK field mapping.
 - Provide fields for shortcut, startup preference, recording, history limits/retention/cleaning, backup schedule/retention/location, application exclusions, and theme. Keep automatic backup disabled until secure setup.
+- Sensitive-hint control is explanatory/disabled on the current X11 backend because no universal reliable hint is available; application exclusions use best-effort `WM_CLASS` matching only when an owner window exposes that property.
 - The recording pause/resume action and privacy status remain visible and usable in the paused state.
 
-- [ ] **Step 1: Write failing tests** `settings_action_loads_defaults`, `settings_action_updates_persisted_value`, `invalid_setting_update_is_reported`, and `paused_state_keeps_privacy_controls_enabled`.
-- [ ] **Step 2: Run focused GUI-worker/model tests red** before implementing the settings view.
-- [ ] **Step 3: Add a compact GTK settings dialog/popover with validation and asynchronous IPC;** no key, passphrase, or clipboard text field is added.
-- [ ] **Step 4: Manually verify the settings view and paused privacy controls on GNOME/X11 with a temporary config directory.**
-- [ ] **Step 5: Run quality gates and commit** with message `feat: add GTK settings controls` plus Junie trailer.
+- [x] **Step 1: Add focused tests** `settings_form_round_trips_config`, `settings_form_rejects_invalid_shortcut`, `wm_class_exclusion_matches_owner_metadata`, `settings_action_loads_defaults`, `settings_action_updates_persisted_value`, `invalid_setting_update_is_reported`, and `paused_state_keeps_privacy_controls_enabled`.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for the GTK form/action wiring; the WM_CLASS helper did have a red run. This process deviation is recorded.
+- [x] **Step 3: Add a compact GTK settings dialog with validation and asynchronous IPC;** apply exclusions via best-effort X11 `WM_CLASS` and keep unsupported sensitive-hint/automatic-backup controls disabled and explained. No key, passphrase, or clipboard text field is added.
+- [ ] **Step 4: Manually verify the settings dialog and paused privacy controls on GNOME/X11 with a temporary config directory;** only the dialog’s synthetic-default visual smoke test ran. Integrated save/pause interaction remains unverified because `xdotool` is unavailable; do not install it or use the real clipboard.
+- [x] **Step 5: Run quality gates and commit** with message `feat: add GTK settings controls` plus Junie trailer. Commit with Task 12 because the settings IPC/action worker and form share `AppSettings`/worker changes.
 
 ### Task 14: Manual desktop/startup integration artifacts
 

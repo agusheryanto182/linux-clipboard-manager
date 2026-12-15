@@ -35,6 +35,7 @@ pub type BackendError = Box<dyn Error + Send + Sync>;
 #[derive(Debug)]
 pub enum ClipboardCommand {
     SetClipboardText(String),
+    SetExcludedApplications(Vec<String>),
     Pause,
     Resume,
     Shutdown,
@@ -59,6 +60,15 @@ impl ClipboardControl {
                 announced: text.len(),
                 max: MAX_TRANSFER_BYTES,
             }
+            .into());
+        }
+        if let ClipboardCommand::SetExcludedApplications(applications) = &command
+            && (applications.len() > 64 || applications.iter().any(|name| name.len() > 255))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "application exclusion list exceeds its configured bounds",
+            )
             .into());
         }
         match self.sender.try_send(command) {
@@ -96,6 +106,7 @@ struct Atoms {
     targets: u32,
     atom: u32,
     incr: u32,
+    wm_class: u32,
     capture_property: u32,
 }
 
@@ -162,6 +173,7 @@ pub struct ClipboardBackend {
     outgoing: HashMap<(u32, u32), OutgoingTransfer>,
     orderer: CaptureOrderer,
     recording: bool,
+    excluded_applications: Vec<String>,
     owned_text: Option<String>,
 }
 
@@ -184,12 +196,21 @@ impl X11EventWaker {
 
 impl ClipboardBackend {
     pub fn connect(display: Option<&str>) -> Result<(Self, ClipboardControl), BackendError> {
-        Self::connect_with_selection(display, "CLIPBOARD")
+        Self::connect_with_configuration(display, "CLIPBOARD", true, Vec::new())
     }
 
     pub fn connect_with_selection(
         display: Option<&str>,
         selection_name: &str,
+    ) -> Result<(Self, ClipboardControl), BackendError> {
+        Self::connect_with_configuration(display, selection_name, true, Vec::new())
+    }
+
+    pub fn connect_with_configuration(
+        display: Option<&str>,
+        selection_name: &str,
+        recording: bool,
+        excluded_applications: Vec<String>,
     ) -> Result<(Self, ClipboardControl), BackendError> {
         if selection_name.is_empty() || selection_name == "PRIMARY" {
             return Err(
@@ -209,6 +230,7 @@ impl ClipboardBackend {
             targets: intern_atom(&connection, "TARGETS")?,
             atom: intern_atom(&connection, "ATOM")?,
             incr: intern_atom(&connection, "INCR")?,
+            wm_class: intern_atom(&connection, "WM_CLASS")?,
             capture_property: intern_atom(
                 &connection,
                 "_LINUX_CLIPBOARD_MANAGER_CAPTURE_PROPERTY",
@@ -262,7 +284,8 @@ impl ClipboardBackend {
             incoming: HashMap::new(),
             outgoing: HashMap::new(),
             orderer: CaptureOrderer::default(),
-            recording: true,
+            recording,
+            excluded_applications,
             owned_text: None,
         };
         Ok((backend, ClipboardControl::new(sender, waker)))
@@ -316,6 +339,11 @@ impl ClipboardBackend {
                         .check()?;
                     self.owned_text = Some(text);
                     self.connection.flush()?;
+                }
+                Ok(ClipboardCommand::SetExcludedApplications(exclusions)) => {
+                    self.excluded_applications = exclusions;
+                    self.cancel_all_inbound(captures)?;
+                    self.capture_current_owner(captures)?;
                 }
                 Ok(ClipboardCommand::Pause) => {
                     self.recording = false;
@@ -391,6 +419,9 @@ impl ClipboardBackend {
             self.cancel_capture(requestor, captures)?;
         }
         if owner == 0 || !self.recording {
+            return Ok(());
+        }
+        if self.owner_is_excluded(owner)? {
             return Ok(());
         }
 
@@ -659,6 +690,37 @@ impl ClipboardBackend {
         self.connection.flush()?;
         let ready = self.orderer.cancel(capture.generation).unwrap_or_default();
         self.deliver_captures(ready, captures)
+    }
+
+    fn owner_is_excluded(&self, owner: u32) -> Result<bool, BackendError> {
+        if self.excluded_applications.is_empty() {
+            return Ok(false);
+        }
+        let property = match self.connection.get_property(
+            false,
+            owner,
+            self.atoms.wm_class,
+            self.atoms.string,
+            0,
+            1024,
+        ) {
+            Ok(cookie) => match cookie.reply() {
+                Ok(reply) => reply,
+                Err(_) => return Ok(false),
+            },
+            Err(error) => return Err(error.into()),
+        };
+        if property.type_ != self.atoms.string
+            || property.format != 8
+            || property.bytes_after != 0
+            || property.value.len() > 4096
+        {
+            return Ok(false);
+        }
+        Ok(wm_class_is_excluded(
+            &property.value,
+            &self.excluded_applications,
+        ))
     }
 
     fn cancel_all_inbound(&mut self, captures: &dyn CaptureSink) -> Result<(), BackendError> {
@@ -972,9 +1034,46 @@ fn decode_text(
     Ok(text)
 }
 
+fn wm_class_is_excluded(wm_class: &[u8], excluded_applications: &[String]) -> bool {
+    wm_class
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| part.iter().copied().map(char::from).collect::<String>())
+        .any(|class| {
+            excluded_applications
+                .iter()
+                .any(|excluded| class.eq_ignore_ascii_case(excluded))
+        })
+}
+
 fn current_time_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wm_class_is_excluded;
+
+    #[test]
+    fn wm_class_exclusion_matches_instance_or_class_case_insensitively() {
+        let excluded = vec!["exampleeditor".to_owned()];
+
+        assert!(wm_class_is_excluded(
+            b"synthetic-instance\0ExampleEditor\0",
+            &excluded
+        ));
+    }
+
+    #[test]
+    fn wm_class_exclusion_requires_an_exact_name() {
+        let excluded = vec!["editor".to_owned()];
+
+        assert!(!wm_class_is_excluded(
+            b"editor-plus\0ExampleEditor\0",
+            &excluded
+        ));
+    }
 }

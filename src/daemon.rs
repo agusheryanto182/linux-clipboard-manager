@@ -131,6 +131,9 @@ impl DaemonService {
         if settings.automatic_backup {
             return Response::Error(ErrorCode::SecureSetupRequired);
         }
+        if !settings.respect_sensitive_hints {
+            return Response::Error(ErrorCode::UnsupportedFeature);
+        }
         let Some(settings_store) = self.settings_store.as_ref() else {
             return Response::Error(ErrorCode::TemporarilyUnavailable);
         };
@@ -141,6 +144,8 @@ impl DaemonService {
         }
 
         let recording_changed = settings.recording_enabled != previous_settings.recording_enabled;
+        let exclusions_changed =
+            settings.excluded_applications != previous_settings.excluded_applications;
         if recording_changed {
             let command = if settings.recording_enabled {
                 ClipboardCommand::Resume
@@ -152,6 +157,25 @@ impl DaemonService {
                 return Response::Error(ErrorCode::TemporarilyUnavailable);
             }
         }
+        if exclusions_changed
+            && self
+                .clipboard
+                .send(ClipboardCommand::SetExcludedApplications(
+                    settings.excluded_applications.clone(),
+                ))
+                .is_err()
+        {
+            let _ = self.history.update_limits(previous_limits);
+            if recording_changed {
+                let rollback = if previous_settings.recording_enabled {
+                    ClipboardCommand::Resume
+                } else {
+                    ClipboardCommand::Pause
+                };
+                let _ = self.clipboard.send(rollback);
+            }
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        }
 
         if settings_store.save_atomic(&settings).is_err() {
             let _ = self.history.update_limits(previous_limits);
@@ -162,6 +186,13 @@ impl DaemonService {
                     ClipboardCommand::Pause
                 };
                 let _ = self.clipboard.send(rollback);
+            }
+            if exclusions_changed {
+                let _ = self
+                    .clipboard
+                    .send(ClipboardCommand::SetExcludedApplications(
+                        previous_settings.excluded_applications.clone(),
+                    ));
             }
             return Response::Error(ErrorCode::TemporarilyUnavailable);
         }
@@ -228,6 +259,13 @@ pub fn run_with_paths(
     let socket_path = runtime_directory.join("daemon.sock");
     let settings_store = SettingsStore::open(&config_directory)?;
     let mut settings = settings_store.load_or_default()?;
+    if !settings.respect_sensitive_hints {
+        settings.respect_sensitive_hints = true;
+        settings_store.save_atomic(&settings)?;
+        eprintln!(
+            "clipboardd: sensitive-content hints are unavailable in the X11 backend; preference reset to safe default"
+        );
+    }
     if settings.automatic_backup {
         settings.automatic_backup = false;
         settings_store.save_atomic(&settings)?;
@@ -239,8 +277,12 @@ pub fn run_with_paths(
     )?;
     let (history, history_worker) = HistoryClient::spawn(store, 64)?;
 
-    let (backend, clipboard) = match ClipboardBackend::connect_with_selection(None, selection_name)
-    {
+    let (backend, clipboard) = match ClipboardBackend::connect_with_configuration(
+        None,
+        selection_name,
+        settings.recording_enabled,
+        settings.excluded_applications.clone(),
+    ) {
         Ok(backend) => backend,
         Err(error) => {
             let _ = history.shutdown();
@@ -248,13 +290,6 @@ pub fn run_with_paths(
             return Err(error);
         }
     };
-    if !settings.recording_enabled
-        && let Err(error) = clipboard.send(ClipboardCommand::Pause)
-    {
-        let _ = history.shutdown();
-        let _ = history_worker.join();
-        return Err(error);
-    }
     let shutdown_control = clipboard.clone();
     let backend_history = history.clone();
     let backend_thread = match thread::Builder::new()

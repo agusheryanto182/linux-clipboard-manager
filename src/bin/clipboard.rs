@@ -9,6 +9,8 @@ use linux_clipboard_manager::ipc::protocol::{
 };
 use linux_clipboard_manager::ipc::server::runtime_socket_path;
 
+#[path = "../gui/settings_dialog.rs"]
+mod settings_dialog;
 #[path = "../gui/window.rs"]
 mod window;
 
@@ -229,6 +231,9 @@ fn set_config_value(
         "retention_days" => settings.retention_days = parse_config_value(key, value)?,
         "automatic_cleaning" => settings.automatic_cleaning = parse_config_value(key, value)?,
         "automatic_backup" => settings.automatic_backup = parse_config_value(key, value)?,
+        "respect_sensitive_hints" => {
+            settings.respect_sensitive_hints = parse_config_value(key, value)?
+        }
         "backup_frequency_days" => settings.backup_frequency_days = parse_config_value(key, value)?,
         "backup_retention" => settings.backup_retention = parse_config_value(key, value)?,
         "backup_storage_bytes" => settings.backup_storage_bytes = parse_config_value(key, value)?,

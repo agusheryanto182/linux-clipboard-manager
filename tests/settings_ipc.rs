@@ -260,6 +260,25 @@ fn secure_backup_enablement_requires_setup() {
 }
 
 #[test]
+fn unsupported_sensitive_hint_setting_is_rejected() {
+    let mut harness = SettingsHarness::start(None);
+    let settings = AppSettings {
+        respect_sensitive_hints: false,
+        ..AppSettings::default()
+    };
+
+    assert_eq!(
+        harness.request(Request::UpdateSettings { settings }),
+        Response::Error(ErrorCode::UnsupportedFeature)
+    );
+    assert_eq!(
+        config_store(&harness).load_or_default().unwrap(),
+        AppSettings::default()
+    );
+    harness.shutdown();
+}
+
+#[test]
 fn recording_update_routes_to_clipboard_backend_and_status() {
     let mut harness = SettingsHarness::start(None);
     let paused_settings = AppSettings {
@@ -299,6 +318,28 @@ fn recording_update_routes_to_clipboard_backend_and_status() {
     assert!(matches!(
         harness.request(Request::Status),
         Response::Status(status) if status.capture == linux_clipboard_manager::ipc::protocol::CaptureState::Recording
+    ));
+    harness.shutdown();
+}
+
+#[test]
+fn application_exclusion_updates_clipboard_backend() {
+    let mut harness = SettingsHarness::start(None);
+    let settings = AppSettings {
+        excluded_applications: vec!["ExampleEditor".to_owned()],
+        ..AppSettings::default()
+    };
+
+    assert_eq!(
+        harness.request(Request::UpdateSettings {
+            settings: settings.clone()
+        }),
+        Response::Settings(settings)
+    );
+    assert!(matches!(
+        harness.clipboard_commands.recv().unwrap(),
+        ClipboardCommand::SetExcludedApplications(exclusions)
+            if exclusions == vec!["ExampleEditor"]
     ));
     harness.shutdown();
 }

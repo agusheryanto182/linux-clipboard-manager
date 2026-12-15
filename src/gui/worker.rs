@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+use crate::config::settings::AppSettings;
 use crate::history::EntrySummary;
 use crate::ipc::client::request;
 use crate::ipc::protocol::{CaptureState, PROTOCOL_VERSION, Request, RequestEnvelope, Response};
@@ -31,6 +32,8 @@ pub enum UiAction {
     Pause,
     Resume,
     Status,
+    GetSettings,
+    UpdateSettings { settings: AppSettings },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +42,7 @@ pub enum UiActionResponse {
     Text(Option<String>),
     Changed(bool),
     Recording(CaptureState),
+    Settings(AppSettings),
 }
 
 struct ActionJob {
@@ -402,8 +406,9 @@ fn execute_action(socket_path: &Path, action: &UiAction) -> Result<UiActionRespo
         Response::Text(text) => Ok(UiActionResponse::Text(text)),
         Response::Changed(changed) => Ok(UiActionResponse::Changed(changed)),
         Response::Status(status) => Ok(UiActionResponse::Recording(status.capture)),
+        Response::Settings(settings) => Ok(UiActionResponse::Settings(settings)),
         Response::Error(code) => Err(format!("clipboard daemon error: {code:?}")),
-        Response::Entries(_) | Response::Settings(_) | Response::Pong => {
+        Response::Entries(_) | Response::Pong => {
             Err("unexpected clipboard daemon action response".to_owned())
         }
     }
@@ -421,5 +426,9 @@ fn request_for_action(action: &UiAction) -> Request {
         UiAction::Pause => Request::Pause,
         UiAction::Resume => Request::Resume,
         UiAction::Status => Request::Status,
+        UiAction::GetSettings => Request::GetSettings,
+        UiAction::UpdateSettings { settings } => Request::UpdateSettings {
+            settings: settings.clone(),
+        },
     }
 }

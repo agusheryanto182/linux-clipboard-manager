@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gtk4::prelude::*;
 
+use crate::settings_dialog::SettingsDialog;
+use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::gui::model::{KeyInput, PopupAction, PopupController};
 use linux_clipboard_manager::gui::results::SearchResults;
 use linux_clipboard_manager::gui::worker::{GuiWorker, UiAction, UiActionResponse, UiActionTicket};
@@ -72,6 +74,7 @@ pub fn run_gui_toggle() -> Result<(), Box<dyn Error>> {
 struct PopupWindow {
     application: gtk4::Application,
     window: gtk4::ApplicationWindow,
+    theme_provider: gtk4::CssProvider,
     search: gtk4::SearchEntry,
     list: gtk4::ListBox,
     status: gtk4::Label,
@@ -82,6 +85,7 @@ struct PopupWindow {
     results: SearchResults,
     rows: HashMap<i64, gtk4::ListBoxRow>,
     worker: Option<GuiWorker>,
+    settings_dialog: Option<SettingsDialog>,
     pending_actions: HashMap<u64, UiActionTicket>,
     last_query: String,
     query_generation: u64,
@@ -113,15 +117,26 @@ impl PopupWindow {
     }
 
     fn submit_action(&mut self, action: UiAction) {
+        let is_settings_load = matches!(&action, UiAction::GetSettings);
         let Some(worker) = &self.worker else {
             self.status.set_text("Daemon unavailable");
+            if let Some(dialog) = self.settings_dialog.as_ref() {
+                dialog.set_status("Daemon unavailable");
+                dialog.set_save_enabled(false);
+            }
             return;
         };
         match worker.submit_action(action) {
             Ok(ticket) => {
                 self.pending_actions.insert(ticket.id, ticket);
             }
-            Err(error) => self.status.set_text(&error.to_string()),
+            Err(error) => {
+                self.status.set_text(&error.to_string());
+                if let Some(dialog) = self.settings_dialog.as_ref() {
+                    dialog.set_status(&error.to_string());
+                    dialog.set_save_enabled(!is_settings_load);
+                }
+            }
         }
     }
 
@@ -200,6 +215,12 @@ impl PopupWindow {
             Ok(response) => response,
             Err(error) => {
                 self.status.set_text(&error);
+                if let Some(dialog) = self.settings_dialog.as_ref() {
+                    dialog.set_status(&error);
+                    if !matches!(&action, UiAction::GetSettings) {
+                        dialog.set_save_enabled(true);
+                    }
+                }
                 return false;
             }
         };
@@ -246,9 +267,41 @@ impl PopupWindow {
                 };
                 self.update_recording_controls(message);
             }
+            (UiAction::GetSettings, UiActionResponse::Settings(settings)) => {
+                self.apply_settings(settings, "Settings loaded");
+            }
+            (UiAction::UpdateSettings { .. }, UiActionResponse::Settings(settings)) => {
+                self.apply_settings(settings, "Settings saved");
+            }
             _ => self.status.set_text("Unexpected daemon response"),
         }
         false
+    }
+
+    fn apply_settings(&mut self, settings: AppSettings, message: &str) {
+        self.controller.set_recording(settings.recording_enabled);
+        let recording_status = if settings.recording_enabled {
+            "Recording"
+        } else {
+            "Recording paused"
+        };
+        self.update_recording_controls(recording_status);
+        self.apply_theme(&settings.theme);
+        if let Some(dialog) = self.settings_dialog.as_ref() {
+            dialog.load(&settings);
+            dialog.set_status(message);
+            dialog.set_save_enabled(true);
+        }
+    }
+
+    fn apply_theme(&self, theme: &ThemePreference) {
+        match theme {
+            ThemePreference::Mocha => {
+                self.theme_provider
+                    .load_from_data(include_str!("theme.css"));
+            }
+            ThemePreference::System => self.theme_provider.load_from_data(""),
+        }
     }
 
     fn update_recording_controls(&self, status: &str) {
@@ -259,6 +312,60 @@ impl PopupWindow {
             _ => "Recording controls",
         };
         self.recording_button.set_label(label);
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(dialog) = self.settings_dialog.as_ref() {
+            dialog.window.present();
+            dialog.set_status("Loading settings…");
+            dialog.set_save_enabled(false);
+            self.submit_action(UiAction::GetSettings);
+            return;
+        }
+
+        let dialog = SettingsDialog::new(&self.application, &self.window);
+        let save_button = dialog.save_button.clone();
+        let save_state = self.active_window.clone();
+        save_button.connect_clicked(move |_| {
+            let Some(state) = save_state.upgrade() else {
+                return;
+            };
+            let mut active = state.borrow_mut();
+            let Some(popup) = active.as_mut() else {
+                return;
+            };
+            let settings_result = popup
+                .settings_dialog
+                .as_ref()
+                .map(SettingsDialog::to_settings);
+            match settings_result {
+                Some(Ok(settings)) => {
+                    if let Some(dialog) = popup.settings_dialog.as_ref() {
+                        dialog.set_status("Saving settings…");
+                        dialog.set_save_enabled(false);
+                    }
+                    popup.submit_action(UiAction::UpdateSettings { settings });
+                }
+                Some(Err(error)) => {
+                    if let Some(dialog) = popup.settings_dialog.as_ref() {
+                        dialog.set_status(&error.to_string());
+                    }
+                }
+                None => {}
+            }
+        });
+        let close_state = self.active_window.clone();
+        dialog.window.connect_close_request(move |_| {
+            if let Some(state) = close_state.upgrade()
+                && let Some(popup) = state.borrow_mut().as_mut()
+            {
+                drop(popup.settings_dialog.take());
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        dialog.window.present();
+        self.settings_dialog = Some(dialog);
+        self.submit_action(UiAction::GetSettings);
     }
 
     fn handle_key(&mut self, key: KeyInput) -> PopupAction {
@@ -430,7 +537,7 @@ fn build_window(
     application: &gtk4::Application,
     active_window: &Rc<RefCell<Option<PopupWindow>>>,
 ) -> PopupWindow {
-    install_theme();
+    let theme_provider = install_theme();
 
     let window = gtk4::ApplicationWindow::builder()
         .application(application)
@@ -473,19 +580,16 @@ fn build_window(
         }
     });
 
-    let settings = gtk4::MenuButton::builder().label("Settings").build();
-    let settings_popover = gtk4::Popover::new();
-    let settings_content = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    settings_content.set_margin_top(12);
-    settings_content.set_margin_bottom(12);
-    settings_content.set_margin_start(12);
-    settings_content.set_margin_end(12);
-    settings_content.append(&gtk4::Label::new(Some(
-        "Default shortcut: Super+Shift+V\nAdd it manually in GNOME Settings; existing shortcuts are never changed.",
-    )));
-    settings_popover.set_child(Some(&settings_content));
-    settings.set_popover(Some(&settings_popover));
-    header.append(&settings);
+    let settings_button = gtk4::Button::with_label("Settings");
+    let settings_state = Rc::downgrade(active_window);
+    settings_button.connect_clicked(move |_| {
+        if let Some(state) = settings_state.upgrade()
+            && let Some(popup) = state.borrow_mut().as_mut()
+        {
+            popup.open_settings();
+        }
+    });
+    header.append(&settings_button);
 
     let close_button = gtk4::Button::with_label("×");
     close_button.add_css_class("clipboard-close");
@@ -631,6 +735,7 @@ fn build_window(
     PopupWindow {
         application: application.clone(),
         window,
+        theme_provider,
         search,
         list,
         status,
@@ -641,6 +746,7 @@ fn build_window(
         results: SearchResults::default(),
         rows: HashMap::new(),
         worker,
+        settings_dialog: None,
         pending_actions: HashMap::new(),
         last_query: String::new(),
         query_generation: 0,
@@ -665,15 +771,16 @@ fn format_relative_time(copied_at: i64) -> String {
     }
 }
 
-fn install_theme() {
-    let Some(display) = gtk4::gdk::Display::default() else {
-        return;
-    };
+fn install_theme() -> gtk4::CssProvider {
     let provider = gtk4::CssProvider::new();
+    let Some(display) = gtk4::gdk::Display::default() else {
+        return provider;
+    };
     provider.load_from_data(include_str!("theme.css"));
     gtk4::style_context_add_provider_for_display(
         &display,
         &provider,
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    provider
 }
