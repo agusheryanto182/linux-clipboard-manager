@@ -31,6 +31,8 @@ Use one Cargo package, a shared Rust library, and two binaries:
 
 The current GNOME binding for `<Super>v` and `<Super>m` is the notification tray. Read-only inspection found `<Super><Shift>v` unused by GNOME Shell and all 11 configured GNOME custom bindings, so it is the target default. This is not a guarantee for other users: recheck bindings and present a collision warning. Never write dconf or replace a desktop binding without explicit user approval; installation/setup instructions remain manual.
 
+For UI search, `GuiWorker` uses one background thread, a `Mutex`/`Condvar` latest-query mailbox, and one result slot; fast typing replaces the pending query, and generation IDs discard stale replies. The GTK thread polls that slot at 25 ms only while the popup is open and performs no socket I/O. Empty search requests a page; nonempty search requests FTS5; both are bounded to 100 summaries with 512-byte previews. A release search over 10,000 synthetic rows returned 20 results in 10,877 µs on this host (one measurement, not a guarantee).
+
 ## Phase 1 IPC contract and daemon lifecycle
 
 - Daemon runtime socket: `$XDG_RUNTIME_DIR/clipboard/daemon.sock`; do not fall back to a world-accessible `/tmp` location when `XDG_RUNTIME_DIR` is absent.

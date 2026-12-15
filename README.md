@@ -44,6 +44,16 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --
 
 It briefly opens and closes the popup while using temporary XDG directories and `_JUNIE_GUI_TEST_CLIPBOARD`; it does not read or modify the real clipboard or desktop shortcuts.
 
+## Phase 2 synthetic search benchmark
+
+To measure the warm FTS5 page query using 10,000 synthetic entries and an isolated temporary database:
+
+```bash
+CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked --release --example search_10k_benchmark
+```
+
+One target-machine run returned 20 results in 10,877 µs. This is one synthetic measurement, not a performance guarantee.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.
