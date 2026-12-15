@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Instant;
 
+use age::secrecy::SecretString;
+
+use crate::backup::{BackupManager, BackupWorker};
 use crate::clipboard::x11::ClipboardBackend;
 use crate::clipboard::x11::{ClipboardCommand, ClipboardControl};
 use crate::config::paths::{
@@ -27,6 +30,7 @@ pub struct DaemonService {
     settings: AppSettings,
     settings_store: Option<SettingsStore>,
     maintenance: Option<MaintenanceControl>,
+    backup_worker: Option<BackupWorker>,
 }
 
 impl DaemonService {
@@ -39,6 +43,7 @@ impl DaemonService {
             settings: AppSettings::default(),
             settings_store: None,
             maintenance: None,
+            backup_worker: None,
         }
     }
 
@@ -57,6 +62,7 @@ impl DaemonService {
             settings,
             settings_store: Some(settings_store),
             maintenance: None,
+            backup_worker: None,
         }
     }
 
@@ -72,6 +78,11 @@ impl DaemonService {
             Self::new_with_settings(history, clipboard, settings_store, settings, started_at);
         service.maintenance = Some(maintenance);
         service
+    }
+
+    pub fn with_backup_worker(mut self, backup_worker: BackupWorker) -> Self {
+        self.backup_worker = Some(backup_worker);
+        self
     }
 
     pub fn handle_request(&mut self, request: Request) -> Result<Response, ServerError> {
@@ -144,6 +155,21 @@ impl DaemonService {
             Request::Storage => match self.history.storage_usage() {
                 Ok(usage) => Response::Storage(usage),
                 Err(error) => Response::Error(map_history_error(error)),
+            },
+            Request::SetupBackupKey => match &self.backup_worker {
+                Some(backup) => match backup.start_setup_key() {
+                    Ok(job_id) => Response::BackupStarted { job_id },
+                    Err(_) => Response::Error(ErrorCode::TemporarilyUnavailable),
+                },
+                None => Response::Error(ErrorCode::TemporarilyUnavailable),
+            },
+            Request::CreateBackup { passphrase } => self.start_backup(passphrase),
+            Request::BackupStatus { job_id } => match &self.backup_worker {
+                Some(backup) => match backup.status(job_id) {
+                    Some(status) => Response::BackupStatus { job_id, status },
+                    None => Response::Error(ErrorCode::NotFound),
+                },
+                None => Response::Error(ErrorCode::TemporarilyUnavailable),
             },
             Request::Shutdown => Response::Error(ErrorCode::InvalidRequest),
         };
@@ -231,6 +257,18 @@ impl DaemonService {
         self.settings = settings.clone();
         Response::Settings(settings)
     }
+
+    fn start_backup(&self, passphrase: Option<crate::ipc::protocol::IpcSecret>) -> Response {
+        let Some(backup_worker) = &self.backup_worker else {
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        };
+        let passphrase =
+            passphrase.map(|secret| SecretString::from(secret.expose_secret().to_owned()));
+        match backup_worker.start_create(passphrase) {
+            Ok(job_id) => Response::BackupStarted { job_id },
+            Err(_) => Response::Error(ErrorCode::TemporarilyUnavailable),
+        }
+    }
 }
 
 fn map_history_error(error: HistoryClientError) -> ErrorCode {
@@ -240,7 +278,8 @@ fn map_history_error(error: HistoryClientError) -> ErrorCode {
         | HistoryClientError::Timeout => ErrorCode::TemporarilyUnavailable,
         HistoryClientError::History(error) => match error {
             HistoryError::PinnedCapacityExceeded
-            | HistoryError::ItemExceedsHistoryBudget { .. } => ErrorCode::CapacityBlocked,
+            | HistoryError::ItemExceedsHistoryBudget { .. }
+            | HistoryError::SnapshotTooLarge { .. } => ErrorCode::CapacityBlocked,
             HistoryError::EntryTooLarge { .. }
             | HistoryError::EmptyText
             | HistoryError::InvalidLimits
@@ -302,6 +341,10 @@ pub fn run_with_paths(
         settings_store.save_atomic(&settings)?;
         eprintln!("clipboardd: automatic backup disabled until secure key setup is configured");
     }
+    let backup_directory = match settings.backup_location.as_deref() {
+        Some(path) => ensure_data_directory(path)?,
+        None => ensure_data_directory(&data_directory.join("backups"))?,
+    };
     let store = HistoryStore::open_with_limits(
         &data_directory.join("history.db"),
         settings.history_limits(),
@@ -317,6 +360,19 @@ pub fn run_with_paths(
             }
         };
     let maintenance_control = scheduler.control();
+    let mut backup_worker = match BackupWorker::spawn(
+        BackupManager::new(backup_directory),
+        history.clone(),
+        config_directory.clone(),
+    ) {
+        Ok(worker) => worker,
+        Err(error) => {
+            scheduler.shutdown();
+            let _ = history.shutdown();
+            let _ = history_worker.join();
+            return Err(error.into());
+        }
+    };
 
     let (backend, clipboard) = match ClipboardBackend::connect_with_configuration(
         None,
@@ -326,6 +382,7 @@ pub fn run_with_paths(
     ) {
         Ok(backend) => backend,
         Err(error) => {
+            backup_worker.shutdown();
             scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
@@ -340,6 +397,7 @@ pub fn run_with_paths(
     {
         Ok(thread) => thread,
         Err(error) => {
+            backup_worker.shutdown();
             scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
@@ -352,6 +410,7 @@ pub fn run_with_paths(
         Err(error) => {
             let _ = shutdown_control.shutdown();
             let _ = backend_thread.join();
+            backup_worker.shutdown();
             scheduler.shutdown();
             let _ = history.shutdown();
             let _ = history_worker.join();
@@ -366,7 +425,8 @@ pub fn run_with_paths(
         settings,
         started_at,
         maintenance_control,
-    );
+    )
+    .with_backup_worker(backup_worker);
     let server_result = serve_with_handler(listener, &socket_path, |request| {
         service.handle_request(request)
     });

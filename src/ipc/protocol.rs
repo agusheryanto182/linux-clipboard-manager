@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use zeroize::Zeroize;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_SIZE: usize = 2 * 1024 * 1024;
@@ -12,6 +13,26 @@ pub const MAX_FRAME_SIZE: usize = 2 * 1024 * 1024;
 pub struct RequestEnvelope {
     pub protocol_version: u16,
     pub request: Request,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct IpcSecret(zeroize::Zeroizing<String>);
+
+impl IpcSecret {
+    pub fn new(value: String) -> Self {
+        Self(zeroize::Zeroizing::new(value))
+    }
+
+    pub fn expose_secret(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for IpcSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("IpcSecret([REDACTED])")
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,6 +73,13 @@ pub enum Request {
         dry_run: bool,
     },
     Storage,
+    SetupBackupKey,
+    CreateBackup {
+        passphrase: Option<IpcSecret>,
+    },
+    BackupStatus {
+        job_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -78,6 +106,13 @@ pub enum Response {
     Settings(crate::config::settings::AppSettings),
     Maintenance(crate::maintenance::cleaner::MaintenanceReport),
     Storage(crate::maintenance::limits::StorageUsage),
+    BackupStarted {
+        job_id: u64,
+    },
+    BackupStatus {
+        job_id: u64,
+        status: crate::backup::worker::BackupJobStatus,
+    },
     Error(ErrorCode),
 }
 
@@ -107,6 +142,7 @@ pub enum ErrorCode {
     CapacityBlocked,
     SecureSetupRequired,
     UnsupportedFeature,
+    BackupFailed,
 }
 
 #[derive(Debug)]
@@ -122,6 +158,12 @@ pub enum FrameError {
 struct CappedJsonBuffer {
     bytes: Vec<u8>,
     overflow_size: Option<usize>,
+}
+
+impl Drop for CappedJsonBuffer {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
 }
 
 impl CappedJsonBuffer {
@@ -229,8 +271,13 @@ where
     }
 
     let mut body = vec![0; length];
-    reader.read_exact(&mut body).map_err(map_read_error)?;
-    serde_json::from_slice(&body).map_err(|_| FrameError::MalformedJson)
+    if let Err(error) = reader.read_exact(&mut body) {
+        body.zeroize();
+        return Err(map_read_error(error));
+    }
+    let parsed = serde_json::from_slice(&body).map_err(|_| FrameError::MalformedJson);
+    body.zeroize();
+    parsed
 }
 
 pub fn write_frame<W, T>(writer: &mut W, message: &T) -> Result<(), FrameError>

@@ -68,6 +68,10 @@ The probe displays the panel briefly and verifies default-form round-trip valida
 
 `clipboard clean`, `clipboard clean --dry-run`, and `clipboard storage` report/remove expired or over-limit unpinned entries without printing clipboard text. The mandatory per-capture history limits remain active; automatic scheduling and backup/restore are not yet implemented.
 
+## Phase 4 manual encrypted backup
+
+After the package is installed, `clipboard backup setup` explicitly creates an app-specific age identity in Secret Service, then `clipboard backup` writes an encrypted snapshot of history and TOML settings to the configured backup directory. If Secret Service is unavailable, `clipboard backup create --passphrase` prompts without echo and uses age scrypt; automatic backup remains disabled until secure recovery export and rotation are implemented. Keyring setup was not exercised in tests.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.

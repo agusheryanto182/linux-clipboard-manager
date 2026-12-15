@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use crate::maintenance::cleaner::MaintenanceReport;
 use crate::maintenance::limits::{
-    Limits, MAX_PAGE_SIZE, MAX_PREVIEW_BYTES, MAX_SEARCH_QUERY_BYTES, StorageUsage,
+    Limits, MAX_BACKUP_SNAPSHOT_BYTES, MAX_PAGE_SIZE, MAX_PREVIEW_BYTES, MAX_SEARCH_QUERY_BYTES,
+    StorageUsage,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::backup::Backup;
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use super::HistoryError;
@@ -275,6 +277,28 @@ impl HistoryStore {
             )
             .optional()
             .map_err(HistoryError::from)
+    }
+
+    pub fn snapshot_bytes(&self) -> Result<Vec<u8>, HistoryError> {
+        let physical = self.storage_usage()?.physical_bytes();
+        if physical > MAX_BACKUP_SNAPSHOT_BYTES as u64 {
+            return Err(HistoryError::SnapshotTooLarge {
+                bytes: physical,
+                max: MAX_BACKUP_SNAPSHOT_BYTES,
+            });
+        }
+        let mut destination = Connection::open_in_memory()?;
+        let backup = Backup::new(&self.connection, &mut destination)?;
+        backup.run_to_completion(32, Duration::from_millis(5), None)?;
+        drop(backup);
+        let snapshot = destination.serialize(MAIN_DB)?;
+        if snapshot.len() > MAX_BACKUP_SNAPSHOT_BYTES {
+            return Err(HistoryError::SnapshotTooLarge {
+                bytes: snapshot.len() as u64,
+                max: MAX_BACKUP_SNAPSHOT_BYTES,
+            });
+        }
+        Ok(snapshot.to_vec())
     }
 
     pub fn clean(&mut self, now_ms: i64, dry_run: bool) -> Result<MaintenanceReport, HistoryError> {

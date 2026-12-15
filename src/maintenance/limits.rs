@@ -7,6 +7,7 @@ pub const DEFAULT_RETENTION_DAYS: u16 = 30;
 pub const MAX_PAGE_SIZE: u16 = 100;
 pub const MAX_SEARCH_QUERY_BYTES: usize = 4 * 1024;
 pub const MAX_PREVIEW_BYTES: usize = 512;
+pub const MAX_BACKUP_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {

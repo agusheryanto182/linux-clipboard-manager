@@ -25,6 +25,7 @@ pub enum HistoryError {
     SearchQueryTooLarge { bytes: usize, max: usize },
     UnsupportedSchema(i64),
     ResultLimitExceeded { limit: u16, max: u16 },
+    SnapshotTooLarge { bytes: u64, max: usize },
 }
 
 impl std::fmt::Display for HistoryError {
@@ -68,6 +69,9 @@ impl std::fmt::Display for HistoryError {
             }
             Self::ResultLimitExceeded { limit, max } => {
                 write!(formatter, "history page size {limit} exceeds maximum {max}")
+            }
+            Self::SnapshotTooLarge { bytes, max } => {
+                write!(formatter, "history snapshot size {bytes} exceeds maximum {max} bytes")
             }
         }
     }

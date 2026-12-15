@@ -49,6 +49,9 @@ enum HistoryCommand {
     Storage {
         reply: SyncSender<Result<super::StorageUsage, HistoryError>>,
     },
+    Snapshot {
+        reply: SyncSender<Result<Vec<u8>, HistoryError>>,
+    },
     Shutdown,
 }
 
@@ -191,6 +194,10 @@ impl HistoryClient {
         self.request(|reply| HistoryCommand::Storage { reply })
     }
 
+    pub fn snapshot_bytes(&self) -> Result<Vec<u8>, HistoryClientError> {
+        self.request(|reply| HistoryCommand::Snapshot { reply })
+    }
+
     pub fn last_maintenance_at(&self) -> Result<Option<i64>, HistoryClientError> {
         Ok(self.storage_usage()?.last_maintenance_at)
     }
@@ -271,6 +278,9 @@ fn worker_loop(mut store: HistoryStore, receiver: Receiver<HistoryCommand>) {
             }
             HistoryCommand::Storage { reply } => {
                 let _ = reply.send(store.storage_usage());
+            }
+            HistoryCommand::Snapshot { reply } => {
+                let _ = reply.send(store.snapshot_bytes());
             }
             HistoryCommand::Shutdown => break,
         }

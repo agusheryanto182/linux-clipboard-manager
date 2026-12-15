@@ -1,11 +1,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
 
+use age::secrecy::{ExposeSecret, SecretString};
 use clap::{Parser, Subcommand};
+use linux_clipboard_manager::backup::BackupJobStatus;
 use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::ipc::client::request;
 use linux_clipboard_manager::ipc::protocol::{
-    PROTOCOL_VERSION, Request, RequestEnvelope, Response,
+    IpcSecret, PROTOCOL_VERSION, Request, RequestEnvelope, Response,
 };
 use linux_clipboard_manager::ipc::server::runtime_socket_path;
 
@@ -59,6 +63,10 @@ enum Command {
         dry_run: bool,
     },
     Storage,
+    Backup {
+        #[command(subcommand)]
+        command: Option<BackupCommand>,
+    },
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -78,6 +86,15 @@ enum DaemonCommand {
 enum ConfigCommand {
     Show,
     Set { key: String, value: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum BackupCommand {
+    Setup,
+    Create {
+        #[arg(long)]
+        passphrase: bool,
+    },
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -142,6 +159,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
             _ => return Err("unexpected response to storage request".into()),
         },
+        Command::Backup { command } => match command {
+            None => create_backup(None)?,
+            Some(BackupCommand::Setup) => {
+                let job_id = match request_daemon(Request::SetupBackupKey)? {
+                    Response::BackupStarted { job_id } => job_id,
+                    Response::Error(code) => return Err(backup_error_message(code).into()),
+                    _ => return Err("unexpected response to backup setup".into()),
+                };
+                match wait_for_backup_job(job_id)? {
+                    BackupJobStatus::KeySetupComplete => println!(
+                        "Secret Service identity created. Automatic backups remain disabled until a portable recovery export is configured."
+                    ),
+                    _ => return Err("unexpected backup setup job result".into()),
+                }
+            }
+            Some(BackupCommand::Create { passphrase }) => {
+                let passphrase = if passphrase {
+                    let first = SecretString::from(rpassword::prompt_password(
+                        "Enter backup passphrase (minimum 12 characters): ",
+                    )?);
+                    let confirmation = SecretString::from(rpassword::prompt_password(
+                        "Confirm backup passphrase: ",
+                    )?);
+                    if first.expose_secret() != confirmation.expose_secret() {
+                        return Err("backup passphrases do not match".into());
+                    }
+                    Some(IpcSecret::new(first.expose_secret().to_owned()))
+                } else {
+                    None
+                };
+                create_backup(passphrase)?;
+            }
+        },
         Command::Config { command } => match command {
             ConfigCommand::Show => match request_daemon(Request::GetSettings)? {
                 Response::Settings(settings) => {
@@ -187,6 +237,60 @@ fn request_daemon(message: Request) -> Result<Response, Box<dyn std::error::Erro
         },
     )?;
     Ok(response.response)
+}
+
+fn create_backup(passphrase: Option<IpcSecret>) -> Result<(), Box<dyn std::error::Error>> {
+    let job_id = match request_daemon(Request::CreateBackup { passphrase })? {
+        Response::BackupStarted { job_id } => job_id,
+        Response::Error(code) => return Err(backup_error_message(code).into()),
+        _ => return Err("unexpected response to backup request".into()),
+    };
+    match wait_for_backup_job(job_id)? {
+        BackupJobStatus::BackupCreated(receipt) => {
+            println!(
+                "encrypted backup {}: {} bytes, created at {}",
+                receipt.file_name, receipt.bytes, receipt.created_at
+            );
+            Ok(())
+        }
+        _ => Err("unexpected backup job result".into()),
+    }
+}
+
+fn wait_for_backup_job(job_id: u64) -> Result<BackupJobStatus, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(10 * 60);
+    loop {
+        match request_daemon(Request::BackupStatus { job_id })? {
+            Response::BackupStatus {
+                job_id: response_id,
+                status,
+            } if response_id == job_id => match status {
+                BackupJobStatus::Running => {}
+                BackupJobStatus::Failed(code) => {
+                    return Err(backup_error_message(code).into());
+                }
+                complete => return Ok(complete),
+            },
+            Response::Error(code) => return Err(backup_error_message(code).into()),
+            _ => return Err("unexpected response to backup job status".into()),
+        }
+        if Instant::now() >= deadline {
+            return Err("backup job timed out".into());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn backup_error_message(code: linux_clipboard_manager::ipc::protocol::ErrorCode) -> String {
+    match code {
+        linux_clipboard_manager::ipc::protocol::ErrorCode::SecureSetupRequired => {
+            "secure backup identity is unavailable; run `clipboard backup setup` or use `clipboard backup create --passphrase`. Automatic backup remains disabled.".to_owned()
+        }
+        linux_clipboard_manager::ipc::protocol::ErrorCode::BackupFailed => {
+            "encrypted backup failed; history was not interrupted".to_owned()
+        }
+        _ => format!("daemon error: {code:?}"),
+    }
 }
 
 fn request_entries(
@@ -327,7 +431,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command};
+    use super::{BackupCommand, Cli, Command};
     use clap::Parser;
 
     #[test]
@@ -335,5 +439,36 @@ mod tests {
         let cli = Cli::try_parse_from(["clipboard", "toggle"]).unwrap();
 
         assert!(matches!(cli.command, Command::Toggle));
+    }
+
+    #[test]
+    fn backup_without_subcommand_parses() {
+        let cli = Cli::try_parse_from(["clipboard", "backup"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Backup { command: None }));
+    }
+
+    #[test]
+    fn backup_setup_subcommand_parses() {
+        let cli = Cli::try_parse_from(["clipboard", "backup", "setup"]).unwrap();
+
+        assert!(matches!(
+            cli.command,
+            Command::Backup {
+                command: Some(BackupCommand::Setup)
+            }
+        ));
+    }
+
+    #[test]
+    fn backup_passphrase_option_parses() {
+        let cli = Cli::try_parse_from(["clipboard", "backup", "create", "--passphrase"]).unwrap();
+
+        assert!(matches!(
+            cli.command,
+            Command::Backup {
+                command: Some(BackupCommand::Create { passphrase: true })
+            }
+        ));
     }
 }

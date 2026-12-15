@@ -367,18 +367,25 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 
 ### Task 17: Compressed authenticated backup creation and key setup
 
-**Files:** Create `src/backup/{mod.rs,format.rs,keys.rs,writer.rs}` and `tests/backup_creation.rs`; modify `Cargo.toml`, `Cargo.lock`, config settings, and documentation.
+**Files:** Create `src/backup/{mod.rs,format.rs,keys.rs,writer.rs,worker.rs}`, `tests/backup_creation.rs`, and `tests/backup_ipc.rs`; modify `Cargo.toml`, `Cargo.lock`, config settings, IPC, daemon, CLI, and documentation.
+
+**Validated API candidates:** `age` 0.13.0 (MIT OR Apache-2.0, Rust 1.87+) PQ/scrypt recipients; `zstd` 0.14.5 (BSD-3-Clause, Rust 1.64) streaming encoder; `secret-service` 6.0.0 (MIT OR Apache-2.0, Rust 1.89) blocking RustCrypto DH session; `rusqlite` 0.39.0 online backup/serialization; `rpassword` 7.3.1 hidden prompt; and `zeroize` 1.9.2 for IPC passphrase handling. Use in-memory SQLite backup; no plaintext snapshot file is created.
 
 **Interfaces:**
-- Revalidate pinned `age`/Zstandard APIs, MSRV, licenses, and streaming behavior from official documentation before adding dependencies.
+- Use `age` 0.13.0 PQ identities/recipients for new backups with default legacy features disabled. Use `zstd` 0.14.5 with `pkg-config` for system `libzstd`, and `secret-service` 6.0.0 with `crypto-rust`/blocking API. `keyring` 4.2.0 was evaluated; direct Secret Service gives explicit DH session and item attributes without adding a keyring abstraction.
+- Enable only `rusqlite` `backup`/`serialize` features needed for a consistent in-memory online snapshot. Verify exact APIs against the pinned versions before code.
+- Produces `HistoryStore::snapshot_bytes()` and `SettingsStore::serialize()`; versioned `BackupHeader` carries SQLite/config lengths and independent digests. `encrypt_backup(database, config, schema_version, created_at, recipient)`, `decrypt_backup(ciphertext, identity)`, and `write_verified_backup(path, database, config, ...)` preserve both history and configuration.
+- Cap the SQLite image at 64 MiB and config at 64 KiB; bound decrypted plaintext to header+both caps. Publish only verified encrypted bytes; never write a plaintext snapshot to disk.
+- Produces an explicit `SecretServiceKeyStore::{create_identity, load_identity}` item in the default collection using a stable app-specific attribute and an encrypted DH session. Do not enumerate, read, or alter unrelated keyring entries.
+- Produces one bounded `BackupWorker`; `CreateBackup`/`SetupBackupKey` return a job ID immediately and `BackupStatus` polls a bounded status slot. GTK/search IPC stays responsive while snapshot, scrypt, compression, and encryption run.
 - Produces a versioned backup header containing schema/format versions, timestamps, and integrity metadata; obtain a consistent SQLite online backup, stream Zstandard compression into age authenticated encryption, and publish only after decrypt/decompress/integrity verification.
 - Automatic backup remains disabled without Secret Service access and a user-confirmed portable recovery identity export. Add secure settings/key setup UX; never store the private identity/passphrase in TOML or logs.
 
-- [ ] **Step 1: Write failing synthetic tests** for online snapshot consistency/WAL inclusion, compression, age authentication, wrong identity, corrupted output, interrupted write cleanup, restrictive modes, and automatic-backup-disabled-without-key.
-- [ ] **Step 2: Verify official `age` and Zstandard API documentation and dependency advisories;** test candidate codecs against synthetic in-memory SQLite data before wiring the worker.
-- [ ] **Step 3: Implement streaming snapshot→Zstandard→age, a private Secret Service key item and passphrase-protected recovery export/import;** do not access the user's existing keyring in tests.
-- [ ] **Step 4: Run release creation/decryption tests under temp directories;** demonstrate no plaintext temp file or key material remains after success/failure.
-- [ ] **Step 5: Run all Rust gates and commit** with message `feat: add encrypted local backups` plus Junie trailer.
+- [x] **Step 1: Add synthetic tests** `snapshot_includes_wal_entries`, `encrypted_backup_round_trips_config_and_history`, `wrong_identity_is_rejected`, `corrupt_ciphertext_is_rejected`, `passphrase_backup_round_trips`, `passphrase_backup_rejects_wrong_passphrase`, `backup_ipc_status_remains_responsive`, `partial_backup_is_removed_after_write_failure`, `backup_mode_is_0600`, and `automatic_backup_stays_disabled_without_secure_identity`. Test-first deviation: no pre-implementation red run was performed for Task 17; focused tests first ran after implementation.
+- [x] **Step 2: Verify official pinned-version `age`, Zstandard, Secret Service, and `rusqlite` API/feature documentation;** age PQ/scrypt, Zstandard streaming, blocking Secret Service, and SQLite online snapshot were validated against synthetic data. `cargo-audit` is unavailable, so dependency advisory review remains for Phase 5.
+- [x] **Step 3: Implement streaming snapshot→Zstandard→age, a private Secret Service key item and passphrase-protected manual backup;** do not access the user's existing keyring in tests. Automatic backup remains disabled pending recovery export.
+- [x] **Step 4: Run creation/decryption tests under temp directories;** verify both database and config payloads, authenticated failure, file permissions, no plaintext temp file, and responsive IPC.
+- [x] **Step 5: Run all Rust gates and commit** with message `feat: add encrypted local backups` plus Junie trailer.
 
 ### Task 18: Rotation, restore, JSON import/export, and privacy deletion
 

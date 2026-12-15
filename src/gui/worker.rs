@@ -408,9 +408,12 @@ fn execute_action(socket_path: &Path, action: &UiAction) -> Result<UiActionRespo
         Response::Status(status) => Ok(UiActionResponse::Recording(status.capture)),
         Response::Settings(settings) => Ok(UiActionResponse::Settings(settings)),
         Response::Error(code) => Err(format!("clipboard daemon error: {code:?}")),
-        Response::Entries(_) | Response::Maintenance(_) | Response::Storage(_) | Response::Pong => {
-            Err("unexpected clipboard daemon action response".to_owned())
-        }
+        Response::Entries(_)
+        | Response::Maintenance(_)
+        | Response::Storage(_)
+        | Response::BackupStarted { .. }
+        | Response::BackupStatus { .. }
+        | Response::Pong => Err("unexpected clipboard daemon action response".to_owned()),
     }
 }
 

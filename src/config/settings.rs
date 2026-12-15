@@ -266,6 +266,18 @@ impl SettingsStore {
         Ok(settings)
     }
 
+    pub fn serialize(&self) -> Result<Vec<u8>, SettingsError> {
+        let settings = self.load_or_default()?;
+        let contents = toml::to_string_pretty(&settings).map_err(SettingsError::Serialize)?;
+        if contents.len() > MAX_SETTINGS_FILE_BYTES {
+            return Err(SettingsError::FileTooLarge {
+                bytes: contents.len(),
+                max: MAX_SETTINGS_FILE_BYTES,
+            });
+        }
+        Ok(contents.into_bytes())
+    }
+
     pub fn save_atomic(&self, settings: &AppSettings) -> Result<(), SettingsError> {
         settings.validate().map_err(SettingsError::Invalid)?;
         let contents = toml::to_string_pretty(settings).map_err(SettingsError::Serialize)?;
