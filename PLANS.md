@@ -387,17 +387,47 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 4: Run creation/decryption tests under temp directories;** verify both database and config payloads, authenticated failure, file permissions, no plaintext temp file, and responsive IPC.
 - [x] **Step 5: Run all Rust gates and commit** with message `feat: add encrypted local backups` plus Junie trailer.
 
-### Task 18: Rotation, restore, JSON import/export, and privacy deletion
+### Task 18: Backup listing and verified rotation
 
-**Files:** Create `src/backup/{rotation.rs,restore.rs,portable.rs}` and `tests/backup_recovery.rs`; modify backup IPC/CLI/GUI and documentation.
+**Files:** Create `src/backup/rotation.rs` and `tests/backup_rotation.rs`; modify `src/backup/{manager.rs,worker.rs}`, `src/ipc/{protocol.rs,server.rs}`, `src/daemon.rs`, `src/bin/clipboard.rs`, and `README.md`.
 
 **Interfaces:**
-- Rotate only after a new backup is fully authenticated and verified; preserve the last valid backup. Catch up once after missed powered-off schedule when data changed.
-- Restore validates versions/schema/authentication, pauses writes, creates a recovery snapshot where possible, and swaps the database atomically; failure preserves existing history/config.
-- JSON import/export validates and bounds payloads, preserves Unicode/metadata, deduplicates, honors limits, and clearly confirms plaintext export. Destructive delete-history-and-backups requires explicit confirmation.
+- Produces `BackupInfo { file_name, bytes, created_at }`, `BackupManager::list_backups()`, and `rotate(max_retained, storage_budget)`.
+- `clipboard backup list` reports metadata only; never prints decrypted clipboard/settings content.
+- Rotation runs only after a newly published backup is fully verified, removes only application-owned regular `backup-*.age` files, honors count/combined-byte budgets, and never removes the last verified backup. If the newest backup alone exceeds the budget, report the overage and preserve it.
 
-- [ ] **Step 1: Write failing recovery tests** for valid restore, corrupted/incompatible backup, wrong credentials, interruption before/after publish, rotation preserving last valid backup, catch-up idempotence, malformed/oversized JSON, import dedupe/limits, and confirmed deletion.
-- [ ] **Step 2: Run failure-path tests red** using isolated temp databases/backups only.
-- [ ] **Step 3: Implement atomic restore/rotation/import/export and privacy deletion** with bounded memory/temp space; never claim forensic erasure or backup/disk-failure protection.
-- [ ] **Step 4: Run recovery tests, verify application data remains intact on every injected failure, and document manual recovery procedure.**
-- [ ] **Step 5: Run full Rust gates and commit** with message `feat: add backup recovery and portable history` plus Junie trailer.
+- [x] **Step 1: Add synthetic tests** `lists_only_private_regular_backup_files`, `rotation_keeps_newest_retention_count`, `rotation_respects_storage_budget_and_keeps_newest`, `rotation_preserves_newest_when_it_alone_exceeds_budget`, and `rotation_never_removes_unrelated_files`.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 18; the rotation tests first ran after implementation. This is recorded rather than claimed as red/green.
+- [x] **Step 3: Implement list/rotation and bounded IPC/CLI.** Do not rotate until the new backup's decrypt/integrity verification has completed.
+- [x] **Step 4: Run tests for a failed replacement, oversized newest backup, and retention/budget boundaries.**
+- [x] **Step 5: Run Rust gates and commit** with message `feat: rotate encrypted clipboard backups` plus Junie trailer.
+
+### Task 19: Confirmed backup restore and recovery snapshot
+
+**Files:** Create `src/backup/restore.rs` and `tests/backup_restore.rs`; modify `src/history/{store.rs,worker.rs}`, `src/backup/{manager.rs,worker.rs}`, IPC, daemon, CLI, GUI, and documentation.
+
+**Interfaces:**
+- Produces `BackupManager::restore(file_name, credentials)` with strict basename/path validation, version/schema/authentication checks, and pre-restore encrypted recovery snapshot where storage permits.
+- Deserialize/validate a restored SQLite snapshot in memory, then replace history transactionally through the history worker; apply validated settings with rollback on error. Pause writes during restore and resume afterward.
+- CLI/UI destructive restore requires explicit confirmation; authentication/corruption/interruption failures leave current history/config intact.
+
+- [ ] **Step 1: Write failing tests** `restores_valid_history_and_config`, `wrong_identity_preserves_current_data`, `corrupt_or_incompatible_backup_rejected`, `interrupted_restore_rolls_back`, `restore_creates_recovery_snapshot`, and `unsafe_backup_path_rejected`.
+- [ ] **Step 2: Run isolated restore tests red** with two synthetic databases and temporary backup/config paths.
+- [ ] **Step 3: Implement validated transactional restore and recovery snapshot**; do not copy active SQLite files without the backup API/WAL state.
+- [ ] **Step 4: Test cancellation and every failure boundary;** verify current data remains readable after injected failures.
+- [ ] **Step 5: Run Rust gates and commit** with message `feat: restore encrypted clipboard history` plus Junie trailer.
+
+### Task 20: Portable JSON and confirmed privacy deletion
+
+**Files:** Create `src/backup/portable.rs` and `tests/backup_portable.rs`; modify IPC, daemon, CLI, GUI, and README.
+
+**Interfaces:**
+- Produce bounded JSON import/export preserving Unicode text, IDs/timestamps/pins where valid; import validates, deduplicates, and respects current limits.
+- Plaintext export requires explicit confirmation and a user-selected path; warn that clipboard contents are unencrypted. Never log/export automatically.
+- Provide one explicit confirmation to delete history and all application-owned backups; document that active deletion does not erase existing backup copies or guarantee forensic erasure.
+
+- [ ] **Step 1: Write failing tests** `json_export_requires_confirmation`, `json_round_trip_preserves_unicode_metadata`, `import_deduplicates_and_honors_limits`, `malformed_or_oversized_json_rejected`, and `delete_history_and_backups_requires_confirmation`.
+- [ ] **Step 2: Run portable-data tests red** using synthetic text and private paths only.
+- [ ] **Step 3: Implement bounded JSON import/export and confirmed app-owned data deletion.** Do not touch unrelated files or promise SSD forensic erasure.
+- [ ] **Step 4: Verify warnings/output contain no clipboard data except explicit user-requested export;** run the manual recovery procedure on synthetic data.
+- [ ] **Step 5: Run full Rust quality gates and commit** with message `feat: add portable clipboard history controls` plus Junie trailer.

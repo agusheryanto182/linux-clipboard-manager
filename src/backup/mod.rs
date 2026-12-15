@@ -4,7 +4,7 @@ pub mod manager;
 pub mod worker;
 pub mod writer;
 
-pub use manager::{BackupManager, BackupReceipt};
+pub use manager::{BackupInfo, BackupManager, BackupReceipt, RotationReport};
 pub use worker::{BackupJobStatus, BackupWorker};
 
 use std::io;
@@ -26,6 +26,7 @@ pub enum BackupError {
     UnsafeDirectory(PathBuf),
     TargetExists(PathBuf),
     KeyStore(String),
+    TooManyFiles { max: usize },
 }
 
 impl std::fmt::Display for BackupError {
@@ -71,6 +72,9 @@ impl std::fmt::Display for BackupError {
                 )
             }
             Self::KeyStore(_) => formatter.write_str("secure backup key store operation failed"),
+            Self::TooManyFiles { max } => {
+                write!(formatter, "backup directory scan exceeded {max} entries")
+            }
         }
     }
 }

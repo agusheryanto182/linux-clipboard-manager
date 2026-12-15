@@ -90,6 +90,7 @@ enum ConfigCommand {
 
 #[derive(Debug, Subcommand)]
 enum BackupCommand {
+    List,
     Setup,
     Create {
         #[arg(long)]
@@ -161,6 +162,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         Command::Backup { command } => match command {
             None => create_backup(None)?,
+            Some(BackupCommand::List) => match request_daemon(Request::ListBackups)? {
+                Response::Backups(backups) => {
+                    for backup in backups {
+                        println!(
+                            "{}\t{} bytes\t{}",
+                            backup.file_name, backup.bytes, backup.created_at
+                        );
+                    }
+                }
+                Response::Error(code) => return Err(backup_error_message(code).into()),
+                _ => return Err("unexpected response to backup list".into()),
+            },
             Some(BackupCommand::Setup) => {
                 let job_id = match request_daemon(Request::SetupBackupKey)? {
                     Response::BackupStarted { job_id } => job_id,
@@ -251,6 +264,15 @@ fn create_backup(passphrase: Option<IpcSecret>) -> Result<(), Box<dyn std::error
                 "encrypted backup {}: {} bytes, created at {}",
                 receipt.file_name, receipt.bytes, receipt.created_at
             );
+            if receipt.rotation.removed > 0 {
+                println!("rotated out {} older backups", receipt.rotation.removed);
+            }
+            if receipt.rotation.budget_exceeded {
+                eprintln!("backup storage remains above the configured budget");
+            }
+            if let Some(warning) = receipt.rotation_warning {
+                eprintln!("backup created; rotation warning: {warning}");
+            }
             Ok(())
         }
         _ => Err("unexpected backup job result".into()),

@@ -12,7 +12,7 @@ use crate::config::settings::SettingsStore;
 use crate::history::HistoryClient;
 use crate::ipc::protocol::ErrorCode;
 
-use super::{BackupError, BackupManager, BackupReceipt};
+use super::{BackupError, BackupInfo, BackupManager, BackupReceipt};
 
 const MAX_BACKUP_JOB_HISTORY: usize = 8;
 
@@ -25,6 +25,7 @@ pub enum BackupJobStatus {
 }
 
 pub struct BackupWorker {
+    manager: BackupManager,
     sender: SyncSender<BackupCommand>,
     state: Arc<Mutex<BackupWorkerState>>,
     worker: Option<JoinHandle<()>>,
@@ -73,6 +74,7 @@ impl BackupWorker {
         history: HistoryClient,
         config_directory: PathBuf,
     ) -> Result<Self, io::Error> {
+        let worker_manager = manager.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         let state = Arc::new(Mutex::new(BackupWorkerState {
             next_id: 0,
@@ -84,9 +86,16 @@ impl BackupWorker {
         let worker = thread::Builder::new()
             .name("clipboard-backup".to_owned())
             .spawn(move || {
-                backup_loop(manager, history, config_directory, receiver, worker_state)
+                backup_loop(
+                    worker_manager,
+                    history,
+                    config_directory,
+                    receiver,
+                    worker_state,
+                )
             })?;
         Ok(Self {
+            manager,
             sender,
             state,
             worker: Some(worker),
@@ -107,6 +116,10 @@ impl BackupWorker {
             .jobs
             .iter()
             .find_map(|(job_id, status)| (*job_id == id).then(|| status.clone()))
+    }
+
+    pub fn list_backups(&self) -> Result<Vec<BackupInfo>, BackupError> {
+        self.manager.list_backups()
     }
 
     pub fn shutdown(&mut self) {

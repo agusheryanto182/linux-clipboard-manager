@@ -278,7 +278,7 @@ fn encrypt_to_writer<W: Write>(
     age_writer.finish().map_err(BackupError::Io)
 }
 
-fn validate_backup_directory(directory: &Path) -> Result<(), BackupError> {
+pub(crate) fn validate_backup_directory(directory: &Path) -> Result<(), BackupError> {
     let metadata = fs::symlink_metadata(directory)?;
     let process_metadata = fs::metadata("/proc/self")?;
     if !metadata.file_type().is_dir()

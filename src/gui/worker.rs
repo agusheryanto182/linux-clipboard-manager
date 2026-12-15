@@ -411,6 +411,7 @@ fn execute_action(socket_path: &Path, action: &UiAction) -> Result<UiActionRespo
         Response::Entries(_)
         | Response::Maintenance(_)
         | Response::Storage(_)
+        | Response::Backups(_)
         | Response::BackupStarted { .. }
         | Response::BackupStatus { .. }
         | Response::Pong => Err("unexpected clipboard daemon action response".to_owned()),

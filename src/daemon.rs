@@ -171,6 +171,13 @@ impl DaemonService {
                 },
                 None => Response::Error(ErrorCode::TemporarilyUnavailable),
             },
+            Request::ListBackups => match &self.backup_worker {
+                Some(backup) => match backup.list_backups() {
+                    Ok(backups) => Response::Backups(backups),
+                    Err(_) => Response::Error(ErrorCode::BackupFailed),
+                },
+                None => Response::Error(ErrorCode::TemporarilyUnavailable),
+            },
             Request::Shutdown => Response::Error(ErrorCode::InvalidRequest),
         };
         Ok(response)

@@ -1,5 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::mpsc::sync_channel;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -173,7 +174,7 @@ fn passphrase_backup_round_trips_over_private_ipc() {
         assert!(Instant::now() < deadline, "backup job did not finish");
         thread::sleep(std::time::Duration::from_millis(25));
     };
-    let backup_path = service.backup_directory.path().join(file_name);
+    let backup_path = service.backup_directory.path().join(&file_name);
     let encrypted = std::fs::read(&backup_path).unwrap();
     assert_eq!(encrypted.len() as u64, bytes);
     assert!(
@@ -194,6 +195,16 @@ fn passphrase_backup_round_trips_over_private_ipc() {
             .windows(SENTINEL.len())
             .any(|window| window == SENTINEL.as_bytes())
     );
+    let listed = Command::new(env!("CARGO_BIN_EXE_clipboard"))
+        .args(["backup", "list"])
+        .env("XDG_RUNTIME_DIR", service._runtime_root.path())
+        .env("XDG_CONFIG_HOME", service.config_home.path())
+        .env("XDG_DATA_HOME", service.data_home.path())
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert!(String::from_utf8_lossy(&listed.stdout).contains(&file_name));
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains(SENTINEL));
     assert!(
         !service
             .config_home

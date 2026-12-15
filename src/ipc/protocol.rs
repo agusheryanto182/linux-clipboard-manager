@@ -80,6 +80,7 @@ pub enum Request {
     BackupStatus {
         job_id: u64,
     },
+    ListBackups,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -113,6 +114,7 @@ pub enum Response {
         job_id: u64,
         status: crate::backup::worker::BackupJobStatus,
     },
+    Backups(Vec<crate::backup::BackupInfo>),
     Error(ErrorCode),
 }
 

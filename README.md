@@ -70,7 +70,7 @@ The probe displays the panel briefly and verifies default-form round-trip valida
 
 ## Phase 4 manual encrypted backup
 
-After the package is installed, `clipboard backup setup` explicitly creates an app-specific age identity in Secret Service, then `clipboard backup` writes an encrypted snapshot of history and TOML settings to the configured backup directory. If Secret Service is unavailable, `clipboard backup create --passphrase` prompts without echo and uses age scrypt; automatic backup remains disabled until secure recovery export and rotation are implemented. Keyring setup was not exercised in tests.
+After the package is installed, `clipboard backup setup` explicitly creates an app-specific age identity in Secret Service, then `clipboard backup` writes an encrypted snapshot of history and TOML settings to the configured backup directory. `clipboard backup list` shows metadata only; verified new files rotate older app-owned backups according to the 3-file/150 MiB defaults while preserving the newest backup. If Secret Service is unavailable, `clipboard backup create --passphrase` prompts without echo and uses age scrypt; automatic backup remains disabled until secure recovery export is configured. Keyring setup was not exercised in tests.
 
 ## Installation and usage
 
