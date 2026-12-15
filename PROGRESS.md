@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–10 are implemented: the project has a headless daemon, private XDG SQLite history/search/quotas, an XFixes/Mio backend wired to IPC, a native GTK popup, bounded asynchronous paging, keyboard-action routing, and restore/pin/delete/pause controls. Desktop key injection/focus acceptance remains manual; scheduled cleaning, backups, full settings, and packaging remain unimplemented.
+- Phase 1 Tasks 1–7 and Phase 2 Tasks 8–10 are complete. Phase 3 Tasks 11–12 now provide private TOML settings storage, live daemon IPC updates, transactional quota preflight, and CLI config show/set; real keyring setup, GNOME shortcut/service changes, scheduled maintenance, backups, and packaging remain unimplemented.
 
 ## Phase 0 evidence
 
@@ -38,10 +38,11 @@
 | Phase 2 Task 9: Bounded asynchronous history/search model | Complete; tests, benchmark, and release build pass |
 | Phase 2 Task 10: Keyboard actions, previews, and privacy controls | Implemented; automated tests and release build pass; desktop keyboard validation pending |
 | Phase 3 Task 11: Validated XDG settings store | Complete; all settings tests and quality gates pass |
+| Phase 3 Task 12: Live settings IPC and CLI | Complete; tests and quality gates pass |
 
 ## Next actions
 
-1. Begin Phase 3 Task 12 with live settings IPC and CLI/UI configuration.
+1. Begin Phase 3 Task 13 with GTK settings and privacy controls.
 
 ## Phase 1 Task 1 verification
 
@@ -113,3 +114,10 @@
 - The full 108-test suite, formatting, Clippy, locked release build, and diff checks pass. Release `clipboardd` links SQLite/libc without GTK; GTK remains isolated to `clipboard`.
 - No settings were written under the real user's XDG directories, no service was enabled, and no desktop shortcut was changed.
 - Test-first red: `cargo test --locked --test settings` failed before `SettingsStore`/`AppSettings` existed; the settings-specific suite now passes.
+
+## Phase 3 Task 12 verification
+
+- Nine settings IPC/CLI tests pass for defaults, updates across restart, invalid values, live history limits, pinned-capacity conflict, secure-backup rejection, recording pause/resume, config display, and config update.
+- The full 117-test suite, formatting, Clippy, locked release build, and diff checks pass. The daemon remains GTK-free; process tests use private config/data/runtime directories and `_JUNIE_TEST_CLIPBOARD`.
+- Test-first deviation: no pre-implementation red run was performed for Task 12; focused settings IPC tests first ran after service wiring. This is recorded rather than claimed as red/green.
+- Automatic startup/backup preferences are persisted only; the user service, GNOME shortcut, and automatic backup are not enabled.

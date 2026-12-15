@@ -1,6 +1,8 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use linux_clipboard_manager::config::settings::{AppSettings, ThemePreference};
 use linux_clipboard_manager::ipc::client::request;
 use linux_clipboard_manager::ipc::protocol::{
     PROTOCOL_VERSION, Request, RequestEnvelope, Response,
@@ -50,6 +52,10 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
@@ -59,6 +65,12 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum DaemonCommand {
     Stop,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    Show,
+    Set { key: String, value: String },
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -105,6 +117,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             command_changed(Request::Delete { id }, id, "deleted")?;
         }
+        Command::Config { command } => match command {
+            ConfigCommand::Show => match request_daemon(Request::GetSettings)? {
+                Response::Settings(settings) => {
+                    print!("{}", toml::to_string_pretty(&settings)?);
+                }
+                Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+                _ => return Err("unexpected response to config show".into()),
+            },
+            ConfigCommand::Set { key, value } => {
+                let mut settings = match request_daemon(Request::GetSettings)? {
+                    Response::Settings(settings) => settings,
+                    Response::Error(code) => return Err(format!("daemon error: {code:?}").into()),
+                    _ => return Err("unexpected response to config set".into()),
+                };
+                set_config_value(&mut settings, &key, &value)?;
+                match request_daemon(Request::UpdateSettings { settings })? {
+                    Response::Settings(_) => println!("setting updated"),
+                    Response::Error(code) => {
+                        return Err(format!("daemon error: {code:?}").into());
+                    }
+                    _ => return Err("unexpected response to config update".into()),
+                }
+            }
+        },
         Command::Daemon {
             command: DaemonCommand::Stop,
         } => match request_daemon(Request::Shutdown)? {
@@ -176,6 +212,59 @@ fn print_entries(entries: Vec<linux_clipboard_manager::history::EntrySummary>) {
             entry.id, entry.copied_at, pinned, entry.preview
         );
     }
+}
+
+fn set_config_value(
+    settings: &mut AppSettings,
+    key: &str,
+    value: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match key {
+        "global_shortcut" => settings.global_shortcut = value.to_owned(),
+        "automatic_startup" => settings.automatic_startup = parse_config_value(key, value)?,
+        "recording_enabled" => settings.recording_enabled = parse_config_value(key, value)?,
+        "max_history_entries" => settings.max_history_entries = parse_config_value(key, value)?,
+        "max_entry_bytes" => settings.max_entry_bytes = parse_config_value(key, value)?,
+        "max_history_bytes" => settings.max_history_bytes = parse_config_value(key, value)?,
+        "retention_days" => settings.retention_days = parse_config_value(key, value)?,
+        "automatic_cleaning" => settings.automatic_cleaning = parse_config_value(key, value)?,
+        "automatic_backup" => settings.automatic_backup = parse_config_value(key, value)?,
+        "backup_frequency_days" => settings.backup_frequency_days = parse_config_value(key, value)?,
+        "backup_retention" => settings.backup_retention = parse_config_value(key, value)?,
+        "backup_storage_bytes" => settings.backup_storage_bytes = parse_config_value(key, value)?,
+        "backup_location" if value == "default" || value == "none" => {
+            settings.backup_location = None;
+        }
+        "backup_location" => settings.backup_location = Some(PathBuf::from(value)),
+        "excluded_applications" => {
+            settings.excluded_applications = if value.trim().is_empty() {
+                Vec::new()
+            } else {
+                value.split(',').map(str::trim).map(str::to_owned).collect()
+            };
+        }
+        "theme" => {
+            settings.theme = match value {
+                "mocha" => ThemePreference::Mocha,
+                "system" => ThemePreference::System,
+                _ => return Err("theme must be `mocha` or `system`".into()),
+            };
+        }
+        _ => return Err(format!("unknown setting key: {key}").into()),
+    }
+    settings
+        .validate()
+        .map_err(|error| error.to_string().into())
+}
+
+fn parse_config_value<T>(key: &str, value: &str) -> Result<T, Box<dyn std::error::Error>>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    value
+        .parse()
+        .map_err(|error| format!("invalid value for {key}: {error}").into())
 }
 
 fn main() -> ExitCode {

@@ -44,6 +44,10 @@ pub enum Request {
     Delete {
         id: i64,
     },
+    GetSettings,
+    UpdateSettings {
+        settings: crate::config::settings::AppSettings,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -67,6 +71,7 @@ pub enum Response {
     Text(Option<String>),
     Ack,
     Changed(bool),
+    Settings(crate::config::settings::AppSettings),
     Error(ErrorCode),
 }
 
@@ -94,6 +99,7 @@ pub enum ErrorCode {
     TemporarilyUnavailable,
     NotFound,
     CapacityBlocked,
+    SecureSetupRequired,
 }
 
 #[derive(Debug)]

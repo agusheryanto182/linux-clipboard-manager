@@ -25,12 +25,19 @@ struct DaemonGuard {
 }
 
 impl DaemonGuard {
-    fn start(runtime_root: &Path, data_directory: &Path) -> Self {
+    fn start(runtime_root: &Path, config_directory: &Path, data_directory: &Path) -> Self {
         let runtime_root = runtime_root.to_path_buf();
+        let config_directory = config_directory.to_path_buf();
         let data_directory = data_directory.to_path_buf();
         let socket_path = runtime_root.join("clipboard/daemon.sock");
-        let join =
-            thread::spawn(move || run_with_paths(&runtime_root, &data_directory, SELECTION_NAME));
+        let join = thread::spawn(move || {
+            run_with_paths(
+                &runtime_root,
+                &config_directory,
+                &data_directory,
+                SELECTION_NAME,
+            )
+        });
         Self {
             socket_path,
             join: Some(join),
@@ -182,9 +189,11 @@ fn read_restored_selection(
 
 fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let runtime_root = private_tempdir();
+    let config_home = private_tempdir();
     let data_home = private_tempdir();
+    let config_directory = config_home.path().join("clipboard");
     let data_directory = data_home.path().join("clipboard");
-    let mut daemon = DaemonGuard::start(runtime_root.path(), &data_directory);
+    let mut daemon = DaemonGuard::start(runtime_root.path(), &config_directory, &data_directory);
     daemon.wait_until_ready()?;
 
     let (connection, screen_number) = x11rb::connect(None)?;

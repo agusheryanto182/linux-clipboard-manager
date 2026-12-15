@@ -6,7 +6,11 @@ use std::time::Instant;
 
 use crate::clipboard::x11::ClipboardBackend;
 use crate::clipboard::x11::{ClipboardCommand, ClipboardControl};
-use crate::config::paths::{ensure_data_directory, resolve_data_directory};
+use crate::config::paths::{
+    ensure_config_directory, ensure_data_directory, resolve_config_directory,
+    resolve_data_directory,
+};
+use crate::config::settings::{AppSettings, SettingsStore};
 use crate::history::{HistoryClient, HistoryClientError, HistoryError, HistoryStore};
 use crate::ipc::protocol::{CaptureState, DaemonStatus, ErrorCode, Request, Response};
 use crate::ipc::server::{
@@ -19,6 +23,8 @@ pub struct DaemonService {
     clipboard: ClipboardControl,
     started_at: Instant,
     recording: bool,
+    settings: AppSettings,
+    settings_store: Option<SettingsStore>,
 }
 
 impl DaemonService {
@@ -28,6 +34,25 @@ impl DaemonService {
             clipboard,
             started_at,
             recording: true,
+            settings: AppSettings::default(),
+            settings_store: None,
+        }
+    }
+
+    pub fn new_with_settings(
+        history: HistoryClient,
+        clipboard: ClipboardControl,
+        settings_store: SettingsStore,
+        settings: AppSettings,
+        started_at: Instant,
+    ) -> Self {
+        Self {
+            history,
+            clipboard,
+            started_at,
+            recording: settings.recording_enabled,
+            settings,
+            settings_store: Some(settings_store),
         }
     }
 
@@ -43,6 +68,8 @@ impl DaemonService {
                     CaptureState::Paused
                 },
             }),
+            Request::GetSettings => Response::Settings(self.settings.clone()),
+            Request::UpdateSettings { settings } => return Ok(self.update_settings(settings)),
             Request::Page { offset, limit } => match self.history.page(offset, limit) {
                 Ok(entries) => Response::Entries(entries),
                 Err(error) => Response::Error(map_history_error(error)),
@@ -96,6 +123,52 @@ impl DaemonService {
         };
         Ok(response)
     }
+
+    fn update_settings(&mut self, settings: AppSettings) -> Response {
+        if settings.validate().is_err() {
+            return Response::Error(ErrorCode::InvalidRequest);
+        }
+        if settings.automatic_backup {
+            return Response::Error(ErrorCode::SecureSetupRequired);
+        }
+        let Some(settings_store) = self.settings_store.as_ref() else {
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        };
+        let previous_settings = self.settings.clone();
+        let previous_limits = previous_settings.history_limits();
+        if let Err(error) = self.history.update_limits(settings.history_limits()) {
+            return Response::Error(map_history_error(error));
+        }
+
+        let recording_changed = settings.recording_enabled != previous_settings.recording_enabled;
+        if recording_changed {
+            let command = if settings.recording_enabled {
+                ClipboardCommand::Resume
+            } else {
+                ClipboardCommand::Pause
+            };
+            if self.clipboard.send(command).is_err() {
+                let _ = self.history.update_limits(previous_limits);
+                return Response::Error(ErrorCode::TemporarilyUnavailable);
+            }
+        }
+
+        if settings_store.save_atomic(&settings).is_err() {
+            let _ = self.history.update_limits(previous_limits);
+            if recording_changed {
+                let rollback = if previous_settings.recording_enabled {
+                    ClipboardCommand::Resume
+                } else {
+                    ClipboardCommand::Pause
+                };
+                let _ = self.clipboard.send(rollback);
+            }
+            return Response::Error(ErrorCode::TemporarilyUnavailable);
+        }
+        self.recording = settings.recording_enabled;
+        self.settings = settings.clone();
+        Response::Settings(settings)
+    }
 }
 
 fn map_history_error(error: HistoryClientError) -> ErrorCode {
@@ -131,20 +204,39 @@ pub fn run_with_selection(selection_name: &str) -> Result<(), Box<dyn Error + Se
         .and_then(|directory| directory.parent())
         .ok_or_else(|| std::io::Error::other("invalid XDG runtime socket path"))?;
     let xdg_data_home = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let xdg_config_home = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let home = env::var_os("HOME").map(PathBuf::from);
     let data_directory = resolve_data_directory(xdg_data_home.as_deref(), home.as_deref())?;
-    run_with_paths(runtime_root, &data_directory, selection_name)
+    let config_directory = resolve_config_directory(xdg_config_home.as_deref(), home.as_deref())?;
+    run_with_paths(
+        runtime_root,
+        &config_directory,
+        &data_directory,
+        selection_name,
+    )
 }
 
 pub fn run_with_paths(
     runtime_root: &Path,
+    config_directory: &Path,
     data_directory: &Path,
     selection_name: &str,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let runtime_directory = ensure_runtime_directory(runtime_root)?;
+    let config_directory = ensure_config_directory(config_directory)?;
     let data_directory = ensure_data_directory(data_directory)?;
     let socket_path = runtime_directory.join("daemon.sock");
-    let store = HistoryStore::open(&data_directory.join("history.db"))?;
+    let settings_store = SettingsStore::open(&config_directory)?;
+    let mut settings = settings_store.load_or_default()?;
+    if settings.automatic_backup {
+        settings.automatic_backup = false;
+        settings_store.save_atomic(&settings)?;
+        eprintln!("clipboardd: automatic backup disabled until secure key setup is configured");
+    }
+    let store = HistoryStore::open_with_limits(
+        &data_directory.join("history.db"),
+        settings.history_limits(),
+    )?;
     let (history, history_worker) = HistoryClient::spawn(store, 64)?;
 
     let (backend, clipboard) = match ClipboardBackend::connect_with_selection(None, selection_name)
@@ -156,6 +248,13 @@ pub fn run_with_paths(
             return Err(error);
         }
     };
+    if !settings.recording_enabled
+        && let Err(error) = clipboard.send(ClipboardCommand::Pause)
+    {
+        let _ = history.shutdown();
+        let _ = history_worker.join();
+        return Err(error);
+    }
     let shutdown_control = clipboard.clone();
     let backend_history = history.clone();
     let backend_thread = match thread::Builder::new()
@@ -181,7 +280,13 @@ pub fn run_with_paths(
         }
     };
     let started_at = Instant::now();
-    let mut service = DaemonService::new(history.clone(), clipboard, started_at);
+    let mut service = DaemonService::new_with_settings(
+        history.clone(),
+        clipboard,
+        settings_store,
+        settings,
+        started_at,
+    );
     let server_result = serve_with_handler(listener, &socket_path, |request| {
         service.handle_request(request)
     });

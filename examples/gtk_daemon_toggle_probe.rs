@@ -19,12 +19,18 @@ struct DaemonGuard {
 }
 
 impl DaemonGuard {
-    fn start(runtime_root: &Path, data_directory: &Path) -> Self {
+    fn start(runtime_root: &Path, config_directory: &Path, data_directory: &Path) -> Self {
         let runtime_root = runtime_root.to_path_buf();
+        let config_directory = config_directory.to_path_buf();
         let data_directory = data_directory.to_path_buf();
         let socket_path = runtime_root.join("clipboard/daemon.sock");
         let join = thread::spawn(move || {
-            run_with_paths(&runtime_root, &data_directory, "_JUNIE_GUI_TEST_CLIPBOARD")
+            run_with_paths(
+                &runtime_root,
+                &config_directory,
+                &data_directory,
+                "_JUNIE_GUI_TEST_CLIPBOARD",
+            )
         });
         Self {
             socket_path,
@@ -147,7 +153,9 @@ fn cli_status(binary: &Path, runtime_root: &Path, data_home: &Path) -> Output {
 
 fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let runtime_root = private_tempdir();
+    let config_home = private_tempdir();
     let data_home = private_tempdir();
+    let config_directory = config_home.path().join("clipboard");
     let data_directory = linux_clipboard_manager::config::paths::ensure_data_directory(
         &data_home.path().join("clipboard"),
     )?;
@@ -180,7 +188,7 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         .into());
     }
 
-    let mut daemon = DaemonGuard::start(runtime_root.path(), &data_directory);
+    let mut daemon = DaemonGuard::start(runtime_root.path(), &config_directory, &data_directory);
     daemon.wait_until_ready()?;
     println!(
         "The popup shows pinned, recent, and long synthetic previews for eight seconds; inspect focus/actions."

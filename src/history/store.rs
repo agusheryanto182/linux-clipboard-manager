@@ -261,6 +261,23 @@ impl HistoryStore {
             shm_bytes: physical_file_size(&shm_path, self.owner_uid)?,
         })
     }
+
+    pub fn update_limits(&mut self, limits: Limits) -> Result<(), HistoryError> {
+        if !limits.is_valid() {
+            return Err(HistoryError::InvalidLimits);
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_limits_can_preserve_pinned(
+            &transaction,
+            limits.max_entries,
+            limits.max_history_bytes,
+        )?;
+        transaction.commit()?;
+        self.limits = limits;
+        Ok(())
+    }
 }
 
 fn validate_page_limit(limit: u16) -> Result<(), HistoryError> {
@@ -350,6 +367,44 @@ fn enforce_storage_limits(
 
     for id in evicted_ids {
         transaction.execute("DELETE FROM history_entries WHERE id = ?1", params![id])?;
+    }
+    Ok(())
+}
+
+fn ensure_limits_can_preserve_pinned(
+    connection: &Connection,
+    max_entries: u32,
+    max_history_bytes: u64,
+) -> Result<(), HistoryError> {
+    let (mut current_entries, mut current_bytes): (i64, i64) = connection.query_row(
+        "SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0)
+         FROM history_entries",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let max_entries = i64::from(max_entries);
+    let max_history_bytes =
+        i64::try_from(max_history_bytes).map_err(|_| HistoryError::InvalidLimits)?;
+    let exceeds_limits =
+        |entries: i64, bytes: i64| entries > max_entries || bytes > max_history_bytes;
+    if !exceeds_limits(current_entries, current_bytes) {
+        return Ok(());
+    }
+
+    let mut statement = connection.prepare(
+        "SELECT length(CAST(text AS BLOB))
+         FROM history_entries
+         WHERE pinned = 0
+         ORDER BY copy_order ASC, id ASC",
+    )?;
+    let mut rows = statement.query([])?;
+    while exceeds_limits(current_entries, current_bytes) {
+        let Some(row) = rows.next()? else {
+            return Err(HistoryError::PinnedCapacityExceeded);
+        };
+        let bytes: i64 = row.get(0)?;
+        current_entries -= 1;
+        current_bytes -= bytes;
     }
     Ok(())
 }

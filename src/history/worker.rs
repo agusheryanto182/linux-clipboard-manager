@@ -4,6 +4,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::clipboard::transfer::{CaptureEvent, CaptureQueueError, CaptureSink};
+use crate::maintenance::limits::Limits;
 
 use super::{EntrySummary, HistoryError, HistoryStore};
 
@@ -34,6 +35,10 @@ enum HistoryCommand {
     Delete {
         id: i64,
         reply: SyncSender<Result<bool, HistoryError>>,
+    },
+    UpdateLimits {
+        limits: Limits,
+        reply: SyncSender<Result<(), HistoryError>>,
     },
     Shutdown,
 }
@@ -156,6 +161,10 @@ impl HistoryClient {
         self.request(|reply| HistoryCommand::Delete { id, reply })
     }
 
+    pub fn update_limits(&self, limits: Limits) -> Result<(), HistoryClientError> {
+        self.request(|reply| HistoryCommand::UpdateLimits { limits, reply })
+    }
+
     pub fn shutdown(&self) -> Result<(), HistoryClientError> {
         self.sender
             .send(HistoryCommand::Shutdown)
@@ -219,6 +228,9 @@ fn worker_loop(mut store: HistoryStore, receiver: Receiver<HistoryCommand>) {
             }
             HistoryCommand::Delete { id, reply } => {
                 let _ = reply.send(store.delete(id));
+            }
+            HistoryCommand::UpdateLimits { limits, reply } => {
+                let _ = reply.send(store.update_limits(limits));
             }
             HistoryCommand::Shutdown => break,
         }

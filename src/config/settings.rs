@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::maintenance::limits::Limits;
+
 use super::paths::{ConfigPathError, ensure_config_directory};
 
 const SETTINGS_FILE_NAME: &str = "config.toml";
@@ -66,6 +68,15 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn history_limits(&self) -> Limits {
+        Limits {
+            max_entries: self.max_history_entries,
+            max_entry_bytes: self.max_entry_bytes,
+            max_history_bytes: self.max_history_bytes,
+            retention_days: self.retention_days,
+            periodic_cleaning: self.automatic_cleaning,
+        }
+    }
     pub fn validate(&self) -> Result<(), SettingsValidationError> {
         if !valid_shortcut(&self.global_shortcut) {
             return Err(SettingsValidationError::InvalidShortcut);

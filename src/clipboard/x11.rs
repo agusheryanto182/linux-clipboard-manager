@@ -270,7 +270,13 @@ impl ClipboardBackend {
 
     pub fn run<C: CaptureSink>(mut self, captures: C) -> Result<(), BackendError> {
         let mut events = Events::with_capacity(32);
-        self.capture_current_owner(&captures)?;
+        if self.handle_commands(&captures)? {
+            self.release_selection()?;
+            return Ok(());
+        }
+        if self.recording {
+            self.capture_current_owner(&captures)?;
+        }
         loop {
             self.drain_x11_events(&captures)?;
             self.expire_transfers(&captures)?;

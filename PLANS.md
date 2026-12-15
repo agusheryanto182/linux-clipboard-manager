@@ -278,31 +278,47 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - [x] **Step 4: Run settings tests and Rust quality gates;** inspect file/dir modes and verify a failed write leaves the prior config intact.
 - [x] **Step 5: Commit** with message `feat: add private TOML settings store` plus Junie trailer.
 
-### Task 12: Live settings IPC and CLI/UI configuration
+### Task 12: Live settings IPC and CLI
 
-**Files:** Modify `src/history/{store.rs,worker.rs}`, `src/daemon.rs`, `src/ipc/protocol.rs`, `src/bin/clipboard.rs`, and `src/gui/{worker.rs,window.rs}`; add `tests/settings_ipc.rs`.
-
-**Interfaces:**
-- Extend V1 with `GetSettings` and validated `UpdateSettings { settings: AppSettings }`; return the active settings without clipboard content.
-- Produces `HistoryStore::update_limits(limits: Limits) -> Result<(), HistoryError>` that transactionally evicts eligible unpinned rows or leaves the old limits/data unchanged when pins block the update.
-- Produces `clipboard config show` and focused `clipboard config set` options, plus GUI controls for shortcut/theme/recording/history limits/cleaning/startup preference and backup/privacy settings as fields become supported.
-- `automatic_backup` remains false until the secure backup setup task; startup is a persisted preference only until manual service enablement.
-
-- [ ] **Step 1: Write failing tests** `settings_get_returns_defaults`, `valid_update_persists_across_restart`, `invalid_update_keeps_previous_file`, `lowered_limits_apply_without_restart`, `pinned_conflict_preserves_old_limits`, and `config_cli_prints_no_clipboard_text`.
-- [ ] **Step 2: Run the settings IPC/worker/CLI tests red** before wiring updates.
-- [ ] **Step 3: Route validated updates through the worker;** update limits atomically and update recording/UI status only after the backend command is accepted. Keep IPC requests bounded and no-restart where practical.
-- [ ] **Step 4: Run all tests and verify settings across a daemon restart with temporary XDG paths;** do not enable the user service or modify GNOME settings.
-- [ ] **Step 5: Commit** with message `feat: apply settings through daemon IPC` plus Junie trailer.
-
-### Task 13: Manual desktop/startup integration artifacts
-
-**Files:** Add or update `packaging/desktop/clipboard.desktop`, `packaging/systemd/clipboardd.service`, `docs/desktop-integration.md`, and `README.md`.
+**Files:** Modify `src/history/{store.rs,worker.rs}`, `src/daemon.rs`, `src/bin/clipboardd.rs`, `src/ipc/{protocol.rs,server.rs}`, and `src/bin/clipboard.rs`; update the two synthetic daemon examples and process-test XDG setup; extend `tests/settings_ipc.rs`.
 
 **Interfaces:**
-- Desktop entry invokes `clipboard toggle`; systemd unit runs the GTK-free `clipboardd` after `graphical-session.target` with user-only runtime permissions and orderly stop.
-- Manual instructions check for shortcut conflicts and explain assigning `Super+Shift+V` in GNOME Settings, enabling/disabling the user unit, and data-preserving uninstall. No command in the app silently performs these desktop writes.
+- Extend V1 with `GetSettings` and validated `UpdateSettings { settings: AppSettings }`; return active settings without clipboard content.
+- `HistoryStore::update_limits(limits: Limits)` checks whether unpinned eviction can satisfy new caps and atomically updates in-memory limits without deleting data during the settings transaction. The new limits enforce on every subsequent capture; pinned-only overage rejects the settings change.
+- `run_with_paths(runtime_root, config_directory, data_directory, selection_name)` loads only the supplied/XDG config directory. All process tests and examples pass private config/data/runtime directories and a non-`CLIPBOARD` selection.
+- Provide `clipboard config show` and `clipboard config set KEY VALUE`; do not log config or clipboard values.
+- Automatic backup remains disabled and requests to enable it fail with secure-setup-required until key retrieval/recovery exists. Startup remains a persisted preference until the user manually enables the unit.
+
+- [x] **Step 1: Add settings IPC tests** `settings_get_returns_defaults`, `valid_update_persists_across_restart`, `invalid_update_keeps_previous_file`, `lowered_limits_apply_without_restart`, `pinned_conflict_preserves_old_limits`, `secure_backup_enablement_requires_setup`, `recording_update_routes_to_clipboard_backend_and_status`, and CLI config show/set privacy tests.
+- [x] **Step 2: Record test-first status.** No pre-implementation red run was performed for Task 12; focused tests were first run after service wiring. This is a process deviation; future behavior work must run tests red before implementation.
+- [x] **Step 3: Route validated updates through the worker;** apply history limits and recording state without daemon restart. Preserve prior config/limits on validation, pinned-capacity, or persistence errors.
+- [x] **Step 4: Run settings IPC tests and process lifecycle tests with private XDG paths;** do not enable the user service or modify GNOME settings.
+- [x] **Step 5: Run all Rust quality gates and commit** with message `feat: apply settings through daemon IPC` plus Junie trailer.
+
+### Task 13: GTK settings and privacy controls
+
+**Files:** Modify `src/gui/{worker.rs,window.rs,model.rs}` and `tests/{gui_worker.rs,gui_model.rs}`.
+
+**Interfaces:**
+- Extend `UiAction`/`UiActionResponse` for `GetSettings`/`UpdateSettings`; load `AppSettings` asynchronously and submit changes through V1 IPC.
+- Provide fields for shortcut, startup preference, recording, history limits/retention/cleaning, backup schedule/retention/location, application exclusions, and theme. Keep automatic backup disabled until secure setup.
+- The recording pause/resume action and privacy status remain visible and usable in the paused state.
+
+- [ ] **Step 1: Write failing tests** `settings_action_loads_defaults`, `settings_action_updates_persisted_value`, `invalid_setting_update_is_reported`, and `paused_state_keeps_privacy_controls_enabled`.
+- [ ] **Step 2: Run focused GUI-worker/model tests red** before implementing the settings view.
+- [ ] **Step 3: Add a compact GTK settings dialog/popover with validation and asynchronous IPC;** no key, passphrase, or clipboard text field is added.
+- [ ] **Step 4: Manually verify the settings view and paused privacy controls on GNOME/X11 with a temporary config directory.**
+- [ ] **Step 5: Run quality gates and commit** with message `feat: add GTK settings controls` plus Junie trailer.
+
+### Task 14: Manual desktop/startup integration artifacts
+
+**Files:** Add/update `packaging/desktop/clipboard.desktop`, `packaging/systemd/clipboardd.service`, `docs/desktop-integration.md`, and `README.md`.
+
+**Interfaces:**
+- Desktop entry invokes `clipboard toggle`; the systemd user unit starts GTK-free `clipboardd` after `graphical-session.target` with user-only runtime permissions and orderly stop.
+- Manual instructions check shortcut collisions and explain assigning `Super+Shift+V` in GNOME Settings, enabling/disabling the user unit, and data-preserving uninstall. Application/tests never write dconf or enable services.
 
 - [ ] **Step 1: Write file/metadata tests** for desktop `Exec`, service targets/umask/ExecStart/ExecStop, and manual instructions naming the configured executable.
-- [ ] **Step 2: Run static tests and `systemd-analyze verify`** where package binaries can be resolved; document the expected pre-install limitation otherwise.
-- [ ] **Step 3: Update desktop metadata/unit/manual setup instructions** without running `systemctl enable`, changing dconf, or installing the files into user/system directories.
+- [ ] **Step 2: Run static tests and `systemd-analyze verify`** where package binaries can be resolved; document expected pre-install limits otherwise.
+- [ ] **Step 3: Update desktop metadata/unit/manual setup instructions** without running `systemctl enable`, changing dconf, or installing files into user/system directories.
 - [ ] **Step 4: Run quality gates and commit** with message `docs: add manual GNOME desktop integration` plus Junie trailer.

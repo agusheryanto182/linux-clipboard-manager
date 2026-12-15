@@ -403,7 +403,7 @@ fn execute_action(socket_path: &Path, action: &UiAction) -> Result<UiActionRespo
         Response::Changed(changed) => Ok(UiActionResponse::Changed(changed)),
         Response::Status(status) => Ok(UiActionResponse::Recording(status.capture)),
         Response::Error(code) => Err(format!("clipboard daemon error: {code:?}")),
-        Response::Entries(_) | Response::Pong => {
+        Response::Entries(_) | Response::Settings(_) | Response::Pong => {
             Err("unexpected clipboard daemon action response".to_owned())
         }
     }
