@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, and Phase 4 Tasks 15–20 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, encrypted history/config backup, verified rotation/restore, bounded JSON import/export, and confirmed privacy deletion. Automatic backup and Debian packaging remain unimplemented; no service or shortcut was enabled.
+- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, Phase 4 Tasks 15–20, and Phase 5 Tasks 21–22 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, encrypted history/config backup, restore, portable JSON, privacy deletion, and release measurements. Debian packaging remains unimplemented; no service or shortcut was enabled.
 
 ## Phase 0 evidence
 
@@ -48,10 +48,11 @@
 | Phase 4 Task 19: Confirmed backup restore and recovery snapshot | Complete; all tests, Clippy, release build, and daemon link checks pass |
 | Phase 4 Task 20: Portable JSON and confirmed privacy deletion | Complete; all tests, Clippy, release build, and probe checks pass |
 | Phase 5 Task 21: Dependency/security inventory | Complete; inventory test, all Rust gates, release/link checks, and desktop validation pass |
+| Phase 5 Task 22: Release resource and performance measurements | Complete; release probe, metrics, and quality checks pass; popup target miss recorded |
 
 ## Next actions
 
-1. Begin Phase 5 Task 22 with release resource measurements.
+1. Begin Phase 5 Task 23 with build-only Debian packaging.
 
 ## Phase 1 Task 1 verification
 
@@ -184,7 +185,7 @@
 - Seven portable-data tests and two daemon IPC tests pass for Unicode round-trip, import dedupe/limits, malformed/oversized input, `0600` export files, confirmation, and app-owned backup deletion.
 - Exported JSON content is printed only to the explicitly selected plaintext file; CLI/IPC output contains counts/metadata, not clipboard text. History/settings/backups use private temporary fixtures.
 - Test-first red: the initial portable target failed because `PortableHistory`/store APIs were absent; IPC tests were added after the service APIs existed.
-- The 222-test suite, formatting, Clippy, release build, and `ldd` checks pass; `clipboardd` remains GTK-free. The synthetic daemon and GTK popup/settings probes pass on this X11 host with private XDG paths.
+- The final 190-test all-target inventory, formatting, Clippy, release build, and `ldd` checks pass; `clipboardd` remains GTK-free. The synthetic daemon and GTK popup/settings probes pass on this X11 host with private XDG paths.
 
 ## Phase 5 Task 21 verification
 
@@ -192,4 +193,10 @@
 - `ldd` shows `clipboardd` links SQLite/Zstandard without GTK; `clipboard` links GTK4 and desktop libraries. `cargo-audit` is unavailable and was not run; no advisory scan is claimed.
 - `desktop-file-validate` passes after removing a duplicate main category. `systemd-analyze verify` still reports only absent installed `/usr/bin` binaries plus the pre-existing AnyDesk `/var/run` warning.
 - Test-first deviation: the inventory document was drafted before its coverage test was run; this is recorded rather than claimed as red/green.
+
+## Phase 5 Task 22 verification
+
+- Release probe measured daemon idle RSS/PSS 7,064/4,122 KiB and 0% CPU; 10k search returned one match in 21 ms; clean took 62 ms; passphrase backup took 1,074 ms with 278,053 KiB peak PSS.
+- Cold/warm popup map took 313/308 ms, above the 200 ms target; GTK process RSS/PSS was about 152/106 MiB. These are single-run results, not guarantees; no packet-level network measurement was performed.
+- `cargo test --locked --example release_resource_probe`, full 222-test suite, format, Clippy, release build, and diff checks pass. No real clipboard or desktop settings were touched.
 - The full 205-test suite, formatting, Clippy, release build, and diff checks pass.

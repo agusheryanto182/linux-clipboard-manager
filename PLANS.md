@@ -461,10 +461,10 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - Use release binaries, temporary XDG directories, and a private X11 selection; never read the real clipboard. Capture `/proc/<pid>/smaps_rollup` RSS/PSS and CPU deltas for daemon idle, GUI idle/open, search, cleaning, and backup.
 - Report cold/warm popup startup separately; retain the synthetic 10k FTS5 benchmark and add an end-to-end search result measurement. State sample size and host details; do not claim guarantees.
 
-- [ ] **Step 1: Write probe checks** for synthetic XDG isolation, custom selection name, and no secret/content in output.
-- [ ] **Step 2: Run release probes** for idle daemon/UI RSS/PSS, cold/warm startup, 10k search, clean, and encrypted backup.
-- [ ] **Step 3: Document raw measurements and limitations**; no process should modify the user's clipboard/settings.
-- [ ] **Step 4: Run quality gates and commit** with message `docs: measure release resource usage` plus Junie trailer.
+- [x] **Step 1: Add probe checks** for synthetic XDG roots, private selection name, bounded actions, and content-free metrics output. Test-first deviation: no pre-implementation red run was performed for Task 22.
+- [x] **Step 2: Run release probes** for idle daemon/UI RSS/PSS, cold/warm startup, 10k search, clean, and encrypted backup.
+- [x] **Step 3: Document raw measurements and limitations**; no process modified the user's clipboard/settings.
+- [x] **Step 4: Run quality gates and commit** with message `docs: measure release resource usage` plus Junie trailer.
 
 ### Task 23: Build-only Debian packaging
 

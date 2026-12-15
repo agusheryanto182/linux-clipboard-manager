@@ -78,6 +78,10 @@ After the package is installed, `clipboard backup setup` explicitly creates an a
 
 `clipboard import PATH` validates bounded versioned JSON, deduplicates entries, and respects current limits. `clipboard export PATH --yes` writes plaintext JSON with mode `0600`; the CLI warns before writing, and the export contains sensitive clipboard text. `clipboard clear` removes unpinned history; `clipboard clear --all --yes` pauses recording and deletes history plus app-owned backups, but preserves configuration and unrelated files.
 
+## Phase 5 performance measurements
+
+The release probe and single-run host results are documented in [`docs/performance.md`](docs/performance.md). It uses 10,000 synthetic entries, private XDG roots, and a private X11 selection; the aspirational popup-open target was not met in the measured run.
+
 ## Installation and usage
 
 Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.
