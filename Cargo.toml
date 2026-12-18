@@ -41,3 +41,12 @@ x11rb = { version = "=0.14.0", features = ["xfixes"] }
 
 [dev-dependencies]
 tempfile = "3.23"
+
+# Passphrase backups use a fixed scrypt cost (N = 2^18). Unoptimized scrypt is
+# roughly 10x slower, so optimize the KDF crates in test/dev builds to keep
+# backup/restore tests representative of release timing.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3

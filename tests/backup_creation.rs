@@ -7,7 +7,7 @@ use linux_clipboard_manager::backup::format::BackupHeader;
 use linux_clipboard_manager::backup::writer::{
     decrypt_backup, decrypt_backup_with_passphrase, decrypt_snapshot,
     decrypt_snapshot_with_passphrase, encrypt_backup, encrypt_snapshot,
-    encrypt_snapshot_with_passphrase, write_verified_backup,
+    encrypt_snapshot_with_passphrase, write_verified_backup, write_verified_backup_with_passphrase,
 };
 use linux_clipboard_manager::config::paths::{ensure_config_directory, ensure_data_directory};
 use linux_clipboard_manager::config::settings::SettingsStore;
@@ -102,6 +102,47 @@ fn passphrase_backup_round_trips() {
     let (_, decrypted) = decrypt_snapshot_with_passphrase(&encrypted, passphrase).unwrap();
 
     assert_eq!(decrypted, plaintext);
+}
+
+fn scrypt_work_factor(encrypted: &[u8]) -> String {
+    let header_end = encrypted
+        .windows(4)
+        .position(|window| window == b"\n---")
+        .expect("age header terminator");
+    let header = std::str::from_utf8(&encrypted[..header_end]).unwrap();
+    let stanza = header
+        .lines()
+        .find(|line| line.starts_with("-> scrypt "))
+        .expect("scrypt stanza");
+    stanza.split(' ').nth(3).unwrap().to_owned()
+}
+
+#[test]
+fn passphrase_backups_use_fixed_bounded_scrypt_work_factor() {
+    // age calibrates scrypt to ~1 s by default, so peak memory (2^log_n KiB)
+    // varied between 32 MiB and 1 GiB across runs on the same host.
+    let passphrase = SecretString::from("synthetic safe backup passphrase".to_owned());
+    let encrypted = encrypt_snapshot_with_passphrase(
+        b"synthetic passphrase backup snapshot",
+        3,
+        100,
+        passphrase.clone(),
+    )
+    .unwrap();
+    assert_eq!(scrypt_work_factor(&encrypted), "18");
+
+    let directory = private_tempdir();
+    let path = directory.path().join("backup-100.age");
+    write_verified_backup_with_passphrase(
+        &path,
+        b"synthetic passphrase backup snapshot".to_vec(),
+        Vec::new(),
+        3,
+        100,
+        passphrase,
+    )
+    .unwrap();
+    assert_eq!(scrypt_work_factor(&std::fs::read(&path).unwrap()), "18");
 }
 
 #[test]

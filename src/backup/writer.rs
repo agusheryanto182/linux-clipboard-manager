@@ -19,6 +19,13 @@ use super::format::{
 pub(crate) const MAX_BACKUP_FILE_BYTES: usize =
     MAX_BACKUP_SNAPSHOT_BYTES + MAX_HEADER_BYTES + 1024 * 1024;
 const MAX_PASSPHRASE_BYTES: usize = 1024;
+/// Fixed scrypt cost (N = 2^18, 256 MiB peak), matching Go age's default.
+/// age's own calibration targets ~1 s and picked 2^15–2^20 (up to 1 GiB)
+/// on the same host, making backup memory unbounded and nondeterministic.
+const PASSPHRASE_SCRYPT_LOG_N: u8 = 18;
+/// Restore accepts older calibrated backups up to 2^20 (1 GiB, the highest
+/// observed) regardless of how fast this host calibrates, and no more.
+const MAX_PASSPHRASE_SCRYPT_LOG_N: u8 = 20;
 static PARTIAL_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub fn encrypt_snapshot(
@@ -60,7 +67,7 @@ pub fn encrypt_backup_with_passphrase(
 ) -> Result<Vec<u8>, BackupError> {
     validate_passphrase(&passphrase)?;
     let header = BackupHeader::new(database, config, schema_version, created_at)?;
-    let recipient = age::scrypt::Recipient::new(passphrase);
+    let recipient = passphrase_recipient(passphrase);
     encrypt_to_writer(Vec::new(), &header, config, database, &recipient)
 }
 
@@ -77,7 +84,7 @@ pub fn decrypt_snapshot_with_passphrase(
     passphrase: SecretString,
 ) -> Result<(BackupHeader, Vec<u8>), BackupError> {
     validate_passphrase(&passphrase)?;
-    let identity = age::scrypt::Identity::new(passphrase);
+    let identity = passphrase_identity(passphrase);
     let (header, _, database) = decrypt_backup_with_identity(encrypted, &identity)?;
     Ok((header, database))
 }
@@ -94,8 +101,20 @@ pub fn decrypt_backup_with_passphrase(
     passphrase: SecretString,
 ) -> Result<(BackupHeader, Vec<u8>, Vec<u8>), BackupError> {
     validate_passphrase(&passphrase)?;
-    let identity = age::scrypt::Identity::new(passphrase);
+    let identity = passphrase_identity(passphrase);
     decrypt_backup_with_identity(encrypted, &identity)
+}
+
+fn passphrase_recipient(passphrase: SecretString) -> age::scrypt::Recipient {
+    let mut recipient = age::scrypt::Recipient::new(passphrase);
+    recipient.set_work_factor(PASSPHRASE_SCRYPT_LOG_N);
+    recipient
+}
+
+fn passphrase_identity(passphrase: SecretString) -> age::scrypt::Identity {
+    let mut identity = age::scrypt::Identity::new(passphrase);
+    identity.set_max_work_factor(MAX_PASSPHRASE_SCRYPT_LOG_N);
+    identity
 }
 
 fn decrypt_backup_with_identity(
@@ -164,8 +183,8 @@ pub fn write_verified_backup_with_passphrase(
     passphrase: SecretString,
 ) -> Result<BackupHeader, BackupError> {
     validate_passphrase(&passphrase)?;
-    let recipient = age::scrypt::Recipient::new(passphrase.clone());
-    let identity = age::scrypt::Identity::new(passphrase);
+    let recipient = passphrase_recipient(passphrase.clone());
+    let identity = passphrase_identity(passphrase);
     write_verified_backup_with(
         path,
         database,
