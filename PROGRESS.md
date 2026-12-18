@@ -4,11 +4,11 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, Phase 4 Tasks 15–20, and Phase 5 Tasks 21–22 are implemented. The daemon includes local settings, GUI search/actions, maintenance scheduling, encrypted history/config backup, restore, portable JSON, privacy deletion, and release measurements. Debian packaging remains unimplemented; no service or shortcut was enabled.
+- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, Phase 4 Tasks 15–20, and Phase 5 Tasks 21–23 are implemented. A Trixie-targeted `.deb` recipe builds and inspects; it has not been installed. Bookworm compatibility remains unverified, and no service or shortcut was enabled.
 
 ## Phase 0 evidence
 
-- Verified target: Debian 12, GNOME 43.9/X11, Rust/Cargo 1.94.1, GTK 4.8.3 development package, SQLite 3.40.1/FTS5 trigram, XFixes 5.0, libzstd 1.5.4, active user systemd session/Secret Service, and private runtime tmpfs.
+- Rechecked development host: Debian 13 Trixie, GNOME 48.7/X11, kernel `6.12.121+deb13-amd64`, Rust/Cargo 1.94.1, GTK 4.18.6, SQLite 3.46.1/FTS5, XFixes 5.0, libzstd 1.5.7, active user systemd session/Secret Service, and private runtime tmpfs. Debian 12 Bookworm package compatibility is not verified.
 - Synthetic probes passed for XFixes event, exact 128 KiB `INCR` transfer, visible GTK native window/search focus, FTS5 query, SQLite online backup and in-memory serialization, age encryption/wrong-identity rejection, and Zstandard round trip. GTK window-manager activation varied between runs and is not accepted as reliable yet.
 - Probe source/commands/versions/limitations are preserved in `prototypes/phase0/` (not product code).
 - GNOME currently binds Super+V/Super+M to the notification tray. Super+Shift+V is unassigned in inspected Shell/custom bindings. No shortcut/settings were changed. `/usr/bin/clipboard` is absent.
@@ -49,10 +49,11 @@
 | Phase 4 Task 20: Portable JSON and confirmed privacy deletion | Complete; all tests, Clippy, release build, and probe checks pass |
 | Phase 5 Task 21: Dependency/security inventory | Complete; inventory test, all Rust gates, release/link checks, and desktop validation pass |
 | Phase 5 Task 22: Release resource and performance measurements | Complete; release probe, metrics, and quality checks pass; popup target miss recorded |
+| Phase 5 Task 23: Build-only Debian packaging | Complete; Trixie `.deb` builds and payload is inspected; package remains uninstalled |
 
 ## Next actions
 
-1. Begin Phase 5 Task 23 with build-only Debian packaging.
+1. Begin Phase 5 Task 24 with final verification and handoff.
 
 ## Phase 1 Task 1 verification
 
@@ -193,6 +194,14 @@
 - `ldd` shows `clipboardd` links SQLite/Zstandard without GTK; `clipboard` links GTK4 and desktop libraries. `cargo-audit` is unavailable and was not run; no advisory scan is claimed.
 - `desktop-file-validate` passes after removing a duplicate main category. `systemd-analyze verify` still reports only absent installed `/usr/bin` binaries plus the pre-existing AnyDesk `/var/run` warning.
 - Test-first deviation: the inventory document was drafted before its coverage test was run; this is recorded rather than claimed as red/green.
+
+## Phase 5 Task 23 verification
+
+- The package contract tests pass, `scripts/build-deb.sh` creates a `.deb`, and `dpkg-deb --field/--contents` confirms both binaries, desktop entry, user unit, and docs are included.
+- The package is Trixie-specific on the current host (`libglib2.0-0t64`, `libzstd1 >=1.5.5`); no Bookworm compatibility claim is made. `dpkg-shlibdeps` emits expected usr-merge/binary-staging warnings; no package was installed.
+- `desktop-file-validate` passes. `systemd-analyze verify` reports missing package-installed `/usr/bin` binaries plus the unrelated AnyDesk PIDFile warning; the unit was not installed or enabled.
+- The Trixie `.deb` contains `clipboard`, `clipboardd`, the desktop entry, user unit, and docs with non-group-writable file modes. `dpkg-shlibdeps` emits nonfatal usr-merge and staging-path warnings; generated `Depends` were inspected.
+- The maintainer field remains an explicit placeholder; replace it before publishing. No package install, service enablement, or system configuration change was performed.
 
 ## Phase 5 Task 22 verification
 

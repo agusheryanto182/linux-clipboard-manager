@@ -472,13 +472,15 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 
 **Interfaces:**
 - Use the available `dpkg-deb`/`dpkg-shlibdeps` rather than installing `cargo-deb`; build into ignored `target/` only. Package `clipboard`, `clipboardd`, desktop entry, GTK-free user unit, and docs with resolved `Depends`.
+- The package emitted on this verified Debian 13 Trixie host is Trixie-specific (`libglib2.0-0t64`, `libzstd1 >=1.5.5`); do not claim Debian 12 Bookworm compatibility without a Bookworm build/sysroot test.
+- The Debian control/changelog maintainer address is a deliberate `example.invalid` placeholder; replace it with an authorized project maintainer before publishing.
 - Package metadata must not enable the user service, create GNOME bindings, or purge XDG data. Preserve history on package removal.
 
-- [ ] **Step 1: Write packaging inspection tests** for package control fields, binary/desktop/service payload, dependencies, and absence of post-install enable/purge actions.
-- [ ] **Step 2: Build release binaries and run `dpkg-shlibdeps`** to determine exact native runtime dependencies.
-- [ ] **Step 3: Build a `.deb` with `dpkg-deb --build`** and inspect it with `dpkg-deb --info/--contents`; do not install it.
-- [ ] **Step 4: Run `desktop-file-validate` and systemd syntax checks;** document pre-install path warnings from `/usr/bin` binaries.
-- [ ] **Step 5: Run quality gates and commit** with message `build: add Debian package recipe` plus Junie trailer.
+- [x] **Step 1: Add packaging inspection tests** for package control fields, binary/desktop/service payload, dependencies, and absence of post-install enable/purge actions.
+- [x] **Step 2: Build release binaries and run `dpkg-shlibdeps`** to determine exact native runtime dependencies. The host resolves Trixie `libglib2.0-0t64`/`libzstd1 >=1.5.5`.
+- [x] **Step 3: Build a `.deb` with `dpkg-deb --build`** and inspect it with `dpkg-deb --field/--contents`; do not install it.
+- [x] **Step 4: Run `desktop-file-validate` and systemd syntax checks;** the unit has no syntax error, and `systemd-analyze` reports expected missing installed `/usr/bin` paths plus the unrelated AnyDesk warning.
+- [x] **Step 5: Run quality gates and commit** with message `build: add Debian package recipe` plus Junie trailer.
 
 ### Task 24: Final reproducible verification and handoff
 

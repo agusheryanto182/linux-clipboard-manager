@@ -1,6 +1,6 @@
 # Dependency and security review
 
-Reviewed against `Cargo.toml`/`Cargo.lock` on Debian 12 with Rust 1.94.1. License and MSRV columns come from resolved `cargo metadata`/`cargo info`; “unspecified” means the crate does not declare an MSRV in its package metadata, not that it is incompatible. The reviewed versions are locked by `Cargo.lock`.
+Reviewed against `Cargo.toml`/`Cargo.lock` on Debian 13 Trixie with Rust 1.94.1. License and MSRV columns come from resolved `cargo metadata`/`cargo info`; “unspecified” means the crate does not declare an MSRV in its package metadata, not that it is incompatible. The reviewed versions are locked by `Cargo.lock`. The package dependencies generated on this host are Trixie-specific; Bookworm has not been built or verified.
 
 | Crate | Locked version | License | Declared MSRV | Features used and purpose |
 |---|---:|---|---:|---|

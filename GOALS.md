@@ -8,7 +8,7 @@ Build a lightweight, reliable, native Rust clipboard-history utility for the cur
 
 - Rust for the daemon, CLI, GUI, storage, and maintenance; Cargo build.
 - Native GTK4/gtk4-rs UI; SQLite/rusqlite; X11/x11rb with XFixes for the initial target; systemd user service; Unix-domain IPC; clap, serde/TOML, tracing, and age/Zstandard only where justified.
-- Debian GNU/Linux 12, GNOME 43 on X11, x86_64 is the first acceptance target. Prioritize that machine. Do not implement Wayland in the initial release; retain a small clipboard-backend boundary for a later separately validated backend.
+- Debian GNU/Linux is the target. The currently verified development machine is Debian 13 Trixie, GNOME 48.7 on X11, x86_64; prioritize this machine first. Bookworm compatibility is not verified by a Trixie-built package. Do not implement Wayland in the initial release; retain a small clipboard-backend boundary for a later separately validated backend.
 - Offline at runtime: no telemetry, analytics, cloud sync, web server, or external network requests. No Electron, Tauri, WebView, JavaScript frontend, microservices, root requirement, or custom cryptography.
 - Text-only clipboard content. Prefer the standard library and a simple, modular, mostly synchronous design. Do not add a large async runtime without demonstrated need. Avoid unsafe Rust; isolate and explain any that is unavoidable.
 - Preserve existing user data on normal uninstall. Never use real clipboard contents in tests or diagnostics.
@@ -62,13 +62,12 @@ Persist and validate: global shortcut, automatic startup, recording state, max e
 - CLI executable name is `clipboard` (verified absent from `PATH` and `/usr/bin` on the target): `show`, `status`, `pause`, `resume`, `search`, `clear`/`clear --all`, `clean`/`clean --dry-run`, `storage`, `backup`/`backup list`, `backup key-export`/`key-import`, `restore`, `export`, `import`, `config`, `doctor`, `version`; concise output, meaningful exit codes, confirmations for destructive actions, no content in diagnostics, and shell completion where practical.
 - Package a native Debian release (cargo-deb or justified alternative) with GTK/runtime dependencies, metadata, desktop integration and systemd user service. Support clean install/upgrade/uninstall; preserve user history on normal uninstall; provide explicit purge. End users need no Rust toolchain.
 
-## Initial machine assessment (verified 2026-12-14)
+## Initial machine assessment (rechecked 2026-12-14)
 
-- Debian 12 Bookworm, Linux `6.12.95+deb12-amd64`, GNOME Shell `43.9`, X11 `DISPLAY=:1`, x86_64; Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, NVMe storage.
+- Debian 13 Trixie, Linux `6.12.121+deb13-amd64`, GNOME Shell `48.7`, X11, x86_64; Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, NVMe storage. The X11 display is available to the user session.
 - Rust/Cargo `1.94.1`; active systemd user manager and `graphical-session.target`; user manager exports the X11 session environment. GNOME Secret Service is active. `$XDG_RUNTIME_DIR` is user-owned mode `0700` on `tmpfs`.
-- GTK runtime and development package are both installed: `libgtk-4-1` and `libgtk-4-dev` `4.8.3+ds-2+deb12u1` (`gtk4.pc` is available). This corrects the preliminary note that GTK development files were missing.
-- XFixes server `5.0`; extension event and synthetic `INCR` selection prototypes passed. SQLite `3.40.1` has FTS5 trigram and `rusqlite` `0.39.0` passed FTS5, online-backup, and in-memory-serialization probes. `rusqlite` `0.40.x` was rejected because `libsqlite3-sys` uses unstable `cfg_select` on stable Rust `1.94.1`; `0.44.0` requires SQLite `3.45.3+`. `age` `0.12.1` and Zstandard `0.14.5` with system `libzstd` `1.5.4` passed synthetic round trips. gtk4-rs `0.11.5` with `v4_8` built and presented a registered native window with search focus.
-- GNOME currently binds `<Super>v` and `<Super>m` to `toggle-message-tray`. The custom-keybinding schema exists. No shortcut was bound or changed. GTK emitted a non-fatal warning for an existing unrecognized `gtk-modules` key in the user’s GTK settings; that file was not modified.
+- GTK4 runtime/development package `4.18.6` is installed. SQLite `3.46.1` has FTS5; XFixes server version `5.0`; system Zstandard `1.5.7`. `rusqlite` `0.39.0` passed FTS5, online-backup, in-memory serialization, and snapshot/restore probes. `rusqlite` `0.40.x` was rejected because `libsqlite3-sys` uses unstable `cfg_select` on stable Rust `1.94.1`. gtk4-rs `0.11.5` with `v4_8` built and presented the native popup/settings UI.
+- GNOME currently binds `<Super>v` and `<Super>m` to `toggle-message-tray`; 11 custom bindings were checked, and `<Super><Shift>v` remains unbound. The custom-keybinding schema exists. No shortcut was bound or changed. GTK emitted a non-fatal warning for an existing unrecognized `gtk-modules` key in the user’s GTK settings; that file was not modified.
 - The local directory and provided GitHub repository were empty at discovery. Phase 1 Tasks 1–7 provide versioned IPC, the headless daemon, private XDG SQLite history/quotas, bounded X11 transfers, and XFixes/Mio integration. Phase 2 Tasks 8–10 provide the GTK popup, paged search, preview, restore/pin/delete/pause code; real keyboard/focus acceptance remains manual. Phase 3 Tasks 11–14 provide private TOML settings, live settings IPC/CLI, the GTK settings dialog, WM_CLASS exclusions, and manual desktop artifacts. Phase 4 Tasks 15–20 provide cleaning/scheduling, encrypted history+config backups/rotation/restore, bounded JSON import/export, and confirmed app-owned data deletion. Automatic backup, keyring setup validation, Debian packaging, and real GTK click-through remain incomplete. Synthetic probes use private selections/temp XDG directories; no real clipboard or user keyring was accessed.
 
 ## Performance and quality targets
@@ -101,11 +100,11 @@ Add optional automatic/manual cleaning, dry-run/reporting, SQLite WAL/page maint
 
 ### Phase 5 — Quality and distribution
 
-Complete tests, failure recovery, desktop manual checks, security/dependency review, resource measurement, docs, Debian packaging and lifecycle. **Accept when:** required gates pass; release behavior and resource numbers are documented; install/upgrade/uninstall/purge work on Debian 12; no critical target-desktop bug remains.
+Complete tests, failure recovery, desktop manual checks, security/dependency review, resource measurement, docs, Debian packaging and lifecycle. **Accept when:** required gates pass; release behavior and resource numbers are documented; install/upgrade/uninstall/purge work on the verified Debian target; Bookworm compatibility is verified separately before claiming it; no critical target-desktop bug remains.
 
 ## Definition of daily-use readiness
 
-Text changes are captured reliably and persist across reboot; shortcut, search, keyboard navigation and restore work; pins and automatic cleaning respect bounded storage; encrypted backup/rotation/restore and privacy controls work; login startup is reliable; resources are measured; Debian install/upgrade/uninstall are clean; all required checks pass; and no critical known bug remains on GNOME/X11 Debian 12.
+Text changes are captured reliably and persist across reboot; shortcut, search, keyboard navigation and restore work; pins and automatic cleaning respect bounded storage; encrypted backup/rotation/restore and privacy controls work; login startup is reliable; resources are measured; Debian install/upgrade/uninstall are clean; all required checks pass; and no critical known bug remains on the verified GNOME/X11 target.
 
 ## Out of scope
 

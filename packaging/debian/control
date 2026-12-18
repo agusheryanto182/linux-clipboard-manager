@@ -1,0 +1,15 @@
+Source: linux-clipboard-manager
+Section: utils
+Priority: optional
+Maintainer: Linux Clipboard Manager Contributors <maintainers@example.invalid>
+Build-Depends: cargo, rustc, debhelper-compat (= 13), pkg-config, libgtk-4-dev, libsqlite3-dev, libzstd-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/agusheryanto182/linux-clipboard-manager
+Rules-Requires-Root: no
+
+Package: linux-clipboard-manager
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, systemd
+Description: native local-first text clipboard history
+ Native GTK clipboard history for the current user's Debian desktop.
+ The GTK-free daemon stores text history locally in SQLite.

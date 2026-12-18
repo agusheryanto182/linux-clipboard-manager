@@ -1,6 +1,6 @@
 # Release performance and resource measurements
 
-Measured on 2026-12-14 on Debian 12/GNOME 43.9/X11, kernel `6.12.95+deb12-amd64`, Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, Rust `1.94.1`. The probe used release binaries and only private temporary XDG directories plus `_JUNIE_TEST_PERF_CLIPBOARD`; it did not read or modify the real clipboard.
+Measured on 2026-12-14 on Debian 13 Trixie/GNOME 48.7/X11, kernel `6.12.121+deb13-amd64`, GTK 4.18.6, SQLite 3.46.1, system Zstandard 1.5.7, Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, Rust `1.94.1`. The probe used release binaries and only private temporary XDG directories plus `_JUNIE_TEST_PERF_CLIPBOARD`; it did not read or modify the real clipboard. These results do not establish Bookworm compatibility.
 
 Command:
 

@@ -1,6 +1,6 @@
 # Manual Linux desktop integration
 
-This utility targets the current Debian 12/GNOME 43 X11 session. The daemon and
+This utility targets the verified Debian 13 Trixie/GNOME 48.7 X11 session. The daemon and
 GTK popup are rootless. The package files are provided for installation, but
 the development workflow never installs or enables them, edits GNOME settings,
 or registers a global shortcut.

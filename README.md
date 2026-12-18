@@ -1,6 +1,6 @@
 # Linux Clipboard Manager
 
-A planned, native Rust text clipboard manager for Debian 12/GNOME on X11. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 provides the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. Phase 3 provides private TOML settings, `clipboard config show/set`, live settings IPC, and a GTK settings panel; live GTK save/pause, desktop keyboard verification, scheduled maintenance, backups, startup enablement, and packaging remain follow-ups. Synthetic probes use private selections/temporary XDG directories and never access the real clipboard; there is not yet an installable application.
+A planned, native Rust text clipboard manager for Debian Linux, initially GNOME/X11. The active development host is Debian 13 Trixie/GNOME 48.7; Debian 12 Bookworm package compatibility remains unverified. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 provides the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. Phase 3 provides private TOML settings, `clipboard config show/set`, live settings IPC, and a GTK settings panel; live GTK save/pause and desktop keyboard verification remain manual follow-ups. Phase 4 provides cleaning/scheduling, encrypted backup/list/restore, portable JSON, and confirmed privacy deletion; automatic backup remains disabled. Synthetic probes use private selections/temporary XDG directories and never access the real clipboard; the package has not been installed.
 
 ## Target and design
 
@@ -84,4 +84,4 @@ The release probe and single-run host results are documented in [`docs/performan
 
 ## Installation and usage
 
-Not available yet. No system package, user service, or GNOME shortcut is installed or enabled by the development workflow. Debian package and setup instructions will be added after their lifecycle tests pass.
+The build-only Debian recipe is `scripts/build-deb.sh`; on the verified Trixie host it writes a `.deb` under ignored `target/debian-packages/`. The package has not been installed or lifecycle-tested, Bookworm compatibility is unverified, and the maintainer address remains an `example.invalid` placeholder that must be replaced before publishing. The development workflow does not install the package, enable the user service, change GNOME settings, or register a shortcut; see `docs/desktop-integration.md` for manual steps.

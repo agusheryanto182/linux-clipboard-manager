@@ -1,0 +1,6 @@
+linux-clipboard-manager (0.1.0-1) trixie; urgency=medium
+
+  * Initial build-only Debian package recipe.
+  * Do not enable the user service or register desktop shortcuts automatically.
+
+ -- Linux Clipboard Manager Contributors <maintainers@example.invalid>  Mon, 14 Dec 2026 13:47:00 +0000
