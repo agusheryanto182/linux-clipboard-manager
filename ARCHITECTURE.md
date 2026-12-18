@@ -2,7 +2,7 @@
 
 ## Target and verified environment
 
-The currently verified development machine is Debian GNU/Linux 13 Trixie, kernel `6.12.121+deb13-amd64`, GNOME Shell `48.7` on X11, x86_64, Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, NVMe storage. Rust/Cargo are `1.94.1`. The systemd user manager and `graphical-session.target` are active with the X11 session environment exported. GNOME Secret Service is running. `$XDG_RUNTIME_DIR` is user-owned mode `0700` on `tmpfs`. Debian 12 Bookworm compatibility has not been validated; the package built here is Trixie-targeted.
+The currently verified development machine is Debian GNU/Linux 13 Trixie, kernel `6.12.122+deb13-amd64`, GNOME Shell `48.7` on X11, x86_64, Intel Core i5-10300H (4 cores/8 threads), 16 GiB RAM, NVMe storage. Rust/Cargo are `1.94.1`. The systemd user manager and `graphical-session.target` are active with the X11 session environment exported. GNOME Secret Service is running. `$XDG_RUNTIME_DIR` is user-owned mode `0700` on `tmpfs`. Debian 12 Bookworm compatibility has not been validated; the package built here is Trixie-targeted.
 
 GTK4 runtime/development packages are `4.18.6`; system SQLite is `3.46.1` with FTS5; XFixes is `5.0`; system Zstandard is `1.5.7`. `clipboard`, `Xvfb`, `xvfb-run`, `smem`, `cargo-audit`, and `cargo-deb` are unavailable; `/usr/bin/clipboard` is absent. `dpkg-deb`, `dpkg-shlibdeps`, and `desktop-file-validate` are available. `xclip` is installed but was not used. No package was installed and no desktop setting/service/real clipboard selection was changed.
 

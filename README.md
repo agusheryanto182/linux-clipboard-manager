@@ -1,6 +1,6 @@
 # Linux Clipboard Manager
 
-A planned, native Rust text clipboard manager for Debian Linux, initially GNOME/X11. The active development host is Debian 13 Trixie/GNOME 48.7; Debian 12 Bookworm package compatibility remains unverified. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 provides the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. Phase 3 provides private TOML settings, `clipboard config show/set`, live settings IPC, and a GTK settings panel; live GTK save/pause and desktop keyboard verification remain manual follow-ups. Phase 4 provides cleaning/scheduling, encrypted backup/list/restore, portable JSON, and confirmed privacy deletion; automatic backup remains disabled. Synthetic probes use private selections/temporary XDG directories and never access the real clipboard; the package has not been installed.
+A planned, native Rust text clipboard manager for Debian Linux, initially GNOME/X11. The active development host is Debian 13 Trixie/GNOME 48.7; Debian 12 Bookworm package compatibility remains unverified. Phase 1 provides the versioned IPC, headless daemon, private XDG SQLite history/search/quotas, and XFixes/Mio clipboard backend. Phase 2 provides the Catppuccin popup shell, bounded asynchronous paging/search, full-text preview, and restore/pin/delete/pause controls. Phase 3 provides private TOML settings, `clipboard config show/set`, live settings IPC, and a GTK settings panel; live GTK save/pause and restore-dialog click-through remain manual follow-ups; an automated, focus-guarded keyboard acceptance probe is available. Phase 4 provides cleaning/scheduling, encrypted backup/list/restore, portable JSON, and confirmed privacy deletion; automatic backup remains disabled. Synthetic probes use private selections/temporary XDG directories and never access the real clipboard; the package has not been installed.
 
 ## Target and design
 
@@ -44,6 +44,17 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 timeout 300s cargo run --locked --
 
 It uses temporary XDG directories and `_JUNIE_GUI_TEST_CLIPBOARD`, seeds pinned/recent/long-multiline synthetic entries, and leaves the popup open for eight seconds for manual focus, search, preview, pin/delete, and pause/resume inspection. If the popup is left open, a second toggle verifies close behavior; manually closing it early skips that toggle. It does not read or modify the real clipboard or desktop shortcuts.
 
+## Phase 2 keyboard acceptance probe
+
+With the session unlocked, run:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --bin clipboard --example gtk_keyboard_acceptance_probe
+timeout 90s target/debug/examples/gtk_keyboard_acceptance_probe
+```
+
+It seeds three synthetic entries in temporary XDG directories, opens the popup three times, and injects XTEST key presses (Down/Up/Enter, typed search, Escape). Restores go to the private `_JUNIE_KEYBOARD_TEST_CLIPBOARD` selection, which the probe reads back. Before every key it checks that `_NET_ACTIVE_WINDOW` is the popup owned by its own child process and aborts otherwise, so a locked screen or a focus-stealing refusal fails safely without sending keystrokes elsewhere. Do not type while it runs.
+
 ## Phase 2 synthetic search benchmark
 
 To measure the warm FTS5 page query using 10,000 synthetic entries and an isolated temporary database:
@@ -80,7 +91,7 @@ After the package is installed, `clipboard backup setup` explicitly creates an a
 
 ## Phase 5 performance measurements
 
-The release probe and single-run host results are documented in [`docs/performance.md`](docs/performance.md). It uses 10,000 synthetic entries, private XDG roots, and a private X11 selection; the aspirational popup-open target was not met in the measured run.
+The release probe and single-run host results are documented in [`docs/performance.md`](docs/performance.md). It uses 10,000 synthetic entries, private XDG roots, and a private X11 selection; popup open measured 125–160 ms on the Trixie host (one 308 ms first launch after a rebuild), within the 200 ms target.
 
 ## Installation and usage
 

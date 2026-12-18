@@ -4,7 +4,7 @@
 
 - Phase 0 environment, technical validation, and requested documentation are complete; the updated requirements and architecture are recorded in `GOALS.md`, `ARCHITECTURE.md`, and `docs/superpowers/specs/2026-12-14-linux-clipboard-manager-design.md`.
 - The user approved the project direction and requested the documented refinements before Phase 1: headless daemon/minimal IPC in Phase 1; `Super+Shift+V` default when free; robust bounded X11 transfers; portable backup recovery and schedule catch-up; hard quotas independent of periodic cleaning; Xvfb when practical; preserve prototype evidence; check command-name collision.
-- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, Phase 4 Tasks 15–20, and Phase 5 Tasks 21–23 are implemented. A Trixie-targeted `.deb` recipe builds and inspects; it has not been installed. Bookworm compatibility remains unverified, and no service or shortcut was enabled.
+- Phase 1 Tasks 1–7, Phase 2 Tasks 8–10, Phase 3 Tasks 11–14, Phase 4 Tasks 15–20, and Phase 5 Tasks 21–23 are implemented. Phase 5 Task 24 final verification is done. A Trixie-targeted `.deb` recipe builds and inspects; it has not been installed. Bookworm compatibility remains unverified, and no service or shortcut was enabled.
 
 ## Phase 0 evidence
 
@@ -50,10 +50,12 @@
 | Phase 5 Task 21: Dependency/security inventory | Complete; inventory test, all Rust gates, release/link checks, and desktop validation pass |
 | Phase 5 Task 22: Release resource and performance measurements | Complete; release probe, metrics, and quality checks pass; popup target miss recorded |
 | Phase 5 Task 23: Build-only Debian packaging | Complete; Trixie `.deb` builds and payload is inspected; package remains uninstalled |
+| Phase 5 Task 24: Final verification and handoff | Complete; all gates and safe probes pass; popup target met on Trixie; backup scrypt cost pinned; owner-run desktop/install checks listed in `PLANS.md` |
 
 ## Next actions
 
-1. Begin Phase 5 Task 24 with final verification and handoff.
+1. Owner-run checks listed under Task 24 in `PLANS.md`: unlocked-session keyboard probe, `.deb` install/upgrade/remove/purge, user-unit login lifecycle, manual `Super+Shift+V`, settings/restore click-through, real Secret Service backup setup, maintainer field, Bookworm build.
+2. Daily-use readiness is not claimed until those pass.
 
 ## Phase 1 Task 1 verification
 
@@ -194,6 +196,15 @@
 - `ldd` shows `clipboardd` links SQLite/Zstandard without GTK; `clipboard` links GTK4 and desktop libraries. `cargo-audit` is unavailable and was not run; no advisory scan is claimed.
 - `desktop-file-validate` passes after removing a duplicate main category. `systemd-analyze verify` still reports only absent installed `/usr/bin` binaries plus the pre-existing AnyDesk `/var/run` warning.
 - Test-first deviation: the inventory document was drafted before its coverage test was run; this is recorded rather than claimed as red/green.
+
+## Phase 5 Task 24 verification
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (191 passed, 0 failed), `cargo build --locked --release`, `cargo build --no-default-features --bin clipboardd`, and `git diff --check` pass. `ldd target/release/clipboardd` has no GTK/GDK libraries.
+- Safe probes pass: `x11_custom_selection_probe` (128 KiB INCR in/out), `daemon_custom_selection_probe`, `search_10k_benchmark` (20 results in 11.3 ms), `gtk_settings_dialog_probe`, and `gtk_daemon_toggle_probe`.
+- `scripts/build-deb.sh` rebuilt the `.deb`; `desktop-file-validate` passes; `systemd-analyze --user verify` reports only the not-yet-installed `/usr/bin` binaries. Not installed.
+- Release probe re-run on Trixie: popup map 125–160 ms over eight runs (one 308 ms first launch after rebuild), daemon idle 7.1 MiB RSS, 0% CPU. The old 313/308 ms figures were from the Debian 12/GTK 4.8 host.
+- Bug found and fixed test-first: passphrase backups let age calibrate scrypt each run, giving N = 2^15–2^20 (32 MiB–1 GiB peak, 2.96 s worst run). `passphrase_backups_use_fixed_bounded_scrypt_work_factor` failed (`15` vs `18`) before the fix and passes after; backup now peaks at 274 MiB in 916 ms. Restore caps N at 2^20. `scrypt`/`salsa20` are optimized in dev builds so backup tests keep release-like timing (the 30 s restore-job test timed out at N = 2^18 unoptimized); no test timeout was loosened.
+- New `gtk_keyboard_acceptance_probe` (XTEST, focus-guarded) aborted without injecting any key because the GNOME screen was locked (`_NET_ACTIVE_WINDOW` = 0). Keyboard flow remains unverified on the live desktop.
 
 ## Phase 5 Task 23 verification
 

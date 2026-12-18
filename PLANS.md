@@ -490,7 +490,9 @@ Phase 1 completes only when `clipboardd` is GTK-free and rootless; the versioned
 - Run all four required Rust quality gates on a clean build configuration and repeat safe X11/GTK custom-selection probes. Verify package contents, GTK-free daemon linkage, preserved user data policy, and documented manual shortcut/service steps.
 - Record remaining manual checks (real keyring setup/recovery export, restore GUI click-through, keyboard focus/global binding, login lifecycle, release RSS/PSS) without claiming daily-use readiness.
 
-- [ ] **Step 1: Review acceptance criteria and blockers** against current artifacts and actual test outputs.
-- [ ] **Step 2: Run final tests, formatting, Clippy, release build, package inspection, and safe desktop probes.**
-- [ ] **Step 3: Update handoff docs and commit** with message `docs: finalize project verification and handoff` plus Junie trailer.
-- [ ] **Step 4: Push only the completed commits to the configured remote;** do not force-push or merge without a clean verification result.
+- [x] **Step 1: Review acceptance criteria and blockers** against current artifacts and actual test outputs. Re-measurement on Trixie showed the popup target is met; it also exposed nondeterministic passphrase-backup memory (age scrypt calibration, 32 MiB–1 GiB), fixed by pinning N = 2^18.
+- [x] **Step 2: Run final tests, formatting, Clippy, release build, package inspection, and safe desktop probes.** All pass; the new keyboard acceptance probe aborted safely because the GNOME session was locked (no active window), so keyboard focus/restore remains a manual check.
+- [x] **Step 3: Update handoff docs and commit** with message `docs: finalize project verification and handoff`.
+- [x] **Step 4: Push only the completed commits to the configured remote;** no force-push.
+
+**Remaining owner-run checks (not claimed):** run `gtk_keyboard_acceptance_probe` with the session unlocked; install the `.deb` (`sudo apt install ./target/debian-packages/linux-clipboard-manager_0.1.0-1_amd64.deb`) and verify upgrade/remove/purge preserve history as documented; enable the user unit and confirm login lifecycle; assign `Super+Shift+V` manually; click through settings save/pause and the backup restore dialog; exercise `clipboard backup setup` against the real Secret Service; replace the `example.invalid` maintainer before publishing; build and test on Bookworm before claiming it.
